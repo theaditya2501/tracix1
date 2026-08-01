@@ -1,0 +1,2521 @@
+====================================================================================================
+TRACIX PROJECT SOURCE EXPORT
+====================================================================================================
+
+
+====================================================================================================
+FILE: allcode.txt
+====================================================================================================
+
+
+
+
+====================================================================================================
+FILE: build.gradle
+====================================================================================================
+
+plugins {
+    id 'application'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
+}
+
+group = 'com.tracix'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+
+    implementation 'org.pcap4j:pcap4j-core:2.0.0-alpha.6'
+    implementation 'org.pcap4j:pcap4j-packetfactory-static:2.0.0-alpha.6'
+
+    implementation 'ch.qos.logback:logback-classic:1.5.18'
+
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+javafx {
+    version = "21.0.8"
+    modules = ['javafx.controls', 'javafx.fxml']
+}
+
+application {
+    mainClass = 'com.tracix.Main'
+}
+
+
+====================================================================================================
+FILE: gradle\wrapper\gradle-wrapper.properties
+====================================================================================================
+
+#Mon Jul 27 14:07:59 IST 2026
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+
+
+
+====================================================================================================
+FILE: settings.gradle
+====================================================================================================
+
+rootProject.name = 'tracix'
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\controller\DashboardController.java
+====================================================================================================
+
+package com.tracix.controller;
+
+import com.tracix.model.CapturedPacket;
+import com.tracix.parser.PacketParser;
+import com.tracix.service.CaptureService;
+import com.tracix.service.NetworkService;
+import com.tracix.service.PacketListener;
+import com.tracix.statistics.StatisticsService;
+import com.tracix.ui.StatusBarView;
+import javafx.application.Platform;
+import javafx.collections.ObservableList;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import org.pcap4j.packet.Packet;
+
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+
+public class DashboardController {
+
+    private final NetworkService networkService = new NetworkService();
+    private final CaptureService captureService = new CaptureService();
+    private final StatisticsService statisticsService = new StatisticsService();
+
+    private int packetCount = 0;
+    private String activeInterface = "—";
+
+    public void loadInterfaces(ListView<String> interfaceList) {
+
+        interfaceList.getItems().clear();
+
+        List<String> interfaces = networkService.getNetworkInterfaces();
+
+        interfaceList.getItems().addAll(interfaces);
+    }
+
+    public void startCapture(
+            ListView<String> interfaceList,
+            Label packetLabel,
+            Label tcpLabel,
+            Label udpLabel,
+            Label dnsLabel,
+            Label arpLabel,
+            Label toolbarStatusLabel,
+            StatusBarView statusBar,
+            Button startButton,
+            Button stopButton,
+            Button pauseButton,
+            Button resumeButton,
+            ObservableList<CapturedPacket> packetList
+    ) {
+
+        String selectedInterface =
+                interfaceList.getSelectionModel().getSelectedItem();
+
+        if (selectedInterface == null) {
+            System.out.println("Please select a network interface first.");
+            setCaptureState(toolbarStatusLabel, statusBar, "Select an interface", "#cc8800");
+            return;
+        }
+
+        activeInterface = selectedInterface;
+
+        boolean started = captureService.startCapture(selectedInterface, new PacketListener() {
+
+            @Override
+            public void onPacketCaptured(Packet packet) {
+
+                packetCount++;
+
+                String time = LocalTime.now()
+                        .format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+
+                CapturedPacket capturedPacket = new CapturedPacket(
+                        packetCount,
+                        time,
+                        PacketParser.getSource(packet),
+                        PacketParser.getSourcePort(packet),
+                        PacketParser.getDestination(packet),
+                        PacketParser.getDestinationPort(packet),
+                        PacketParser.getProtocol(packet),
+                        PacketParser.getInfo(packet),
+                        packet.length(),
+                        packet
+                );
+
+                statisticsService.addPacket(capturedPacket);
+
+                Platform.runLater(() -> {
+
+                    updateStatLabels(
+                            packetLabel,
+                            tcpLabel,
+                            udpLabel,
+                            dnsLabel,
+                            arpLabel
+                    );
+
+                    updateStatusBar(statusBar);
+
+                    packetList.add(capturedPacket);
+
+                });
+
+            }
+
+        });
+
+        if (started) {
+            setCaptureState(toolbarStatusLabel, statusBar, "Capturing", "#228822");
+            setCaptureButtons(startButton, stopButton, pauseButton, resumeButton, true, false);
+        } else {
+            setCaptureState(toolbarStatusLabel, statusBar, "Capture already running", "#cc8800");
+        }
+
+    }
+
+    public void stopCapture(
+            Label toolbarStatusLabel,
+            StatusBarView statusBar,
+            Button startButton,
+            Button stopButton,
+            Button pauseButton,
+            Button resumeButton
+    ) {
+
+        captureService.stopCapture();
+
+        Platform.runLater(() -> {
+            setCaptureState(toolbarStatusLabel, statusBar, "Ready", "#228822");
+            setCaptureButtons(startButton, stopButton, pauseButton, resumeButton, false, false);
+            updateStatusBar(statusBar);
+        });
+    }
+
+    public void pauseCapture(
+            Label toolbarStatusLabel,
+            StatusBarView statusBar,
+            Button pauseButton,
+            Button resumeButton
+    ) {
+
+        if (!captureService.isCapturing() || captureService.isPaused()) {
+            return;
+        }
+
+        captureService.pauseCapture();
+
+        Platform.runLater(() -> {
+            setCaptureState(toolbarStatusLabel, statusBar, "Paused", "#cc8800");
+            pauseButton.setDisable(true);
+            resumeButton.setDisable(false);
+            updateStatusBar(statusBar);
+        });
+    }
+
+    public void resumeCapture(
+            Label toolbarStatusLabel,
+            StatusBarView statusBar,
+            Button pauseButton,
+            Button resumeButton
+    ) {
+
+        if (!captureService.isCapturing() || !captureService.isPaused()) {
+            return;
+        }
+
+        captureService.resumeCapture();
+
+        Platform.runLater(() -> {
+            setCaptureState(toolbarStatusLabel, statusBar, "Capturing", "#228822");
+            pauseButton.setDisable(false);
+            resumeButton.setDisable(true);
+            updateStatusBar(statusBar);
+        });
+    }
+
+    public void clearPackets(
+            ObservableList<CapturedPacket> packetList,
+            Label packetLabel,
+            Label tcpLabel,
+            Label udpLabel,
+            Label dnsLabel,
+            Label arpLabel,
+            StatusBarView statusBar,
+            Runnable clearSelectionViews
+    ) {
+
+        packetCount = 0;
+        statisticsService.reset();
+        packetList.clear();
+
+        Platform.runLater(() -> {
+            updateStatLabels(
+                    packetLabel,
+                    tcpLabel,
+                    udpLabel,
+                    dnsLabel,
+                    arpLabel
+            );
+            updateStatusBar(statusBar);
+            clearSelectionViews.run();
+        });
+    }
+
+    public void refreshStatusBar(StatusBarView statusBar) {
+        updateStatusBar(statusBar);
+    }
+
+    private void updateStatLabels(
+            Label packetLabel,
+            Label tcpLabel,
+            Label udpLabel,
+            Label dnsLabel,
+            Label arpLabel
+    ) {
+
+        packetLabel.setText("Packets Captured : " + packetCount);
+        tcpLabel.setText("TCP Packets : " + statisticsService.getTcpPackets());
+        udpLabel.setText("UDP Packets : " + statisticsService.getUdpPackets());
+        dnsLabel.setText("DNS Packets : " + statisticsService.getDnsPackets());
+        arpLabel.setText("ARP Packets : " + statisticsService.getArpPackets());
+    }
+
+    private void updateStatusBar(StatusBarView statusBar) {
+
+        statusBar.updateMetrics(
+                activeInterface,
+                statisticsService.getTotalPackets(),
+                statisticsService.getPacketsPerSecond(),
+                statisticsService.getBytesPerSecond(),
+                statisticsService.getAveragePacketSize()
+        );
+    }
+
+    private void setCaptureState(
+            Label toolbarStatusLabel,
+            StatusBarView statusBar,
+            String state,
+            String color
+    ) {
+
+        toolbarStatusLabel.setText("● " + state);
+        toolbarStatusLabel.setStyle("-fx-text-fill:" + color + ";");
+        statusBar.updateCaptureState(state, color);
+    }
+
+    private void setCaptureButtons(
+            Button startButton,
+            Button stopButton,
+            Button pauseButton,
+            Button resumeButton,
+            boolean capturing,
+            boolean paused
+    ) {
+
+        startButton.setDisable(capturing);
+        stopButton.setDisable(!capturing);
+        pauseButton.setDisable(!capturing || paused);
+        resumeButton.setDisable(!capturing || !paused);
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\Main.java
+====================================================================================================
+
+package com.tracix;
+
+import com.tracix.ui.DashboardView;
+import javafx.application.Application;
+import javafx.scene.Scene;
+import javafx.stage.Stage;
+
+public class Main extends Application {
+
+    @Override
+    public void start(Stage stage) {
+
+        DashboardView dashboard = new DashboardView();
+
+        Scene scene = new Scene(dashboard.createView(), 1200, 700);
+
+        stage.setTitle("Tracix");
+        stage.setScene(scene);
+
+        // Allow resizing
+        stage.setResizable(true);
+
+        // Open maximized
+        stage.setMaximized(true);
+
+        stage.show();
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\model\CapturedPacket.java
+====================================================================================================
+
+package com.tracix.model;
+
+import org.pcap4j.packet.Packet;
+
+public class CapturedPacket {
+
+    private int number;
+    private String time;
+    private String source;
+    private String sourcePort;
+    private String destination;
+    private String destinationPort;
+    private String protocol;
+    private String info;
+    private int length;
+
+    // Store the complete captured packet
+    private Packet rawPacket;
+
+    public CapturedPacket(
+            int number,
+            String time,
+            String source,
+            String sourcePort,
+            String destination,
+            String destinationPort,
+            String protocol,
+            String info,
+            int length,
+            Packet rawPacket
+    ) {
+        this.number = number;
+        this.time = time;
+        this.source = source;
+        this.sourcePort = sourcePort;
+        this.destination = destination;
+        this.destinationPort = destinationPort;
+        this.protocol = protocol;
+        this.info = info;
+        this.length = length;
+        this.rawPacket = rawPacket;
+    }
+
+    public int getNumber() {
+        return number;
+    }
+
+    public String getTime() {
+        return time;
+    }
+
+    public String getSource() {
+        return source;
+    }
+
+    public String getSourcePort() {
+        return sourcePort;
+    }
+
+    public String getDestination() {
+        return destination;
+    }
+
+    public String getDestinationPort() {
+        return destinationPort;
+    }
+
+    public String getProtocol() {
+        return protocol;
+    }
+
+    public String getInfo() {
+        return info;
+    }
+
+    public int getLength() {
+        return length;
+    }
+
+    public Packet getRawPacket() {
+        return rawPacket;
+    }
+
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\model\InspectionResult.java
+====================================================================================================
+
+package com.tracix.model;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class InspectionResult {
+
+    // LinkedHashMap preserves insertion order (Frame -> Ethernet -> IPv4 -> TCP)
+    private final LinkedHashMap<String, Map<String, String>> layers = new LinkedHashMap<>();
+
+    public void addLayer(String layerName, Map<String, String> fields) {
+        if (layerName != null && fields != null) {
+            layers.put(layerName, fields);
+        }
+    }
+
+    public Map<String, Map<String, String>> getLayers() {
+        return Collections.unmodifiableMap(layers);
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\parser\inspector\EthernetInspector.java
+====================================================================================================
+
+package com.tracix.parser.inspector;
+
+import com.tracix.model.CapturedPacket;
+import org.pcap4j.packet.EthernetPacket;
+import org.pcap4j.packet.Packet;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class EthernetInspector {
+
+    public static Map<String, String> inspect(CapturedPacket capturedPacket) {
+
+        Packet packet = capturedPacket.getRawPacket();
+
+        if (packet == null) {
+            return null;
+        }
+
+        Map<String, String> data = new LinkedHashMap<>();
+
+        EthernetPacket ethernet = packet.get(EthernetPacket.class);
+
+        if (ethernet == null) {
+            return null; // Not an Ethernet packet
+        }
+
+        EthernetPacket.EthernetHeader header = ethernet.getHeader();
+
+        data.put("Destination MAC", header.getDstAddr().toString());
+        data.put("Source MAC", header.getSrcAddr().toString());
+        data.put("Type", header.getType().toString());
+
+        return data;
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\parser\inspector\FrameInspector.java
+====================================================================================================
+
+package com.tracix.parser.inspector;
+
+import com.tracix.model.CapturedPacket;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class FrameInspector {
+
+    public static Map<String, String> inspect(CapturedPacket capturedPacket) {
+        Map<String, String> data = new LinkedHashMap<>();
+
+        data.put("Frame Number", String.valueOf(capturedPacket.getNumber()));
+        data.put("Arrival Time", capturedPacket.getTime());
+        data.put("Length", capturedPacket.getLength() + " bytes");
+
+        if (capturedPacket.getRawPacket() != null) {
+            data.put("Captured Length", capturedPacket.getRawPacket().getRawData().length + " bytes");
+        } else {
+            data.put("Captured Length", "-");
+        }
+
+        return data;
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\parser\inspector\IPv4Inspector.java
+====================================================================================================
+
+package com.tracix.parser.inspector;
+
+import com.tracix.model.CapturedPacket;
+import org.pcap4j.packet.IpV4Packet;
+import org.pcap4j.packet.Packet;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class IPv4Inspector {
+
+    public static Map<String, String> inspect(CapturedPacket capturedPacket) {
+        Map<String, String> data = new LinkedHashMap<>();
+
+        Packet rawPacket = capturedPacket.getRawPacket();
+        if (rawPacket == null) return null;
+
+        IpV4Packet ipv4 = rawPacket.get(IpV4Packet.class);
+        if (ipv4 == null) return null; // Not an IPv4 packet
+
+        IpV4Packet.IpV4Header header = ipv4.getHeader();
+
+        data.put("Version", String.valueOf(header.getVersion()));
+        data.put("Header Length", header.getIhlAsInt() * 4 + " bytes");
+        data.put("Total Length", header.getTotalLengthAsInt() + " bytes");
+        data.put("TTL", String.valueOf(header.getTtlAsInt()));
+        data.put("Protocol", header.getProtocol().toString());
+        data.put("Source IP", header.getSrcAddr().getHostAddress());
+        data.put("Destination IP", header.getDstAddr().getHostAddress());
+        data.put("Checksum", String.format("0x%04X", Short.toUnsignedInt(header.getHeaderChecksum())));
+
+        return data;
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\parser\inspector\TCPInspector.java
+====================================================================================================
+
+package com.tracix.parser.inspector;
+
+import com.tracix.model.CapturedPacket;
+import org.pcap4j.packet.Packet;
+import org.pcap4j.packet.TcpPacket;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class TCPInspector {
+
+    public static Map<String, String> inspect(CapturedPacket capturedPacket) {
+        Map<String, String> data = new LinkedHashMap<>();
+
+        Packet rawPacket = capturedPacket.getRawPacket();
+        if (rawPacket == null) return null;
+
+        TcpPacket tcp = rawPacket.get(TcpPacket.class);
+        if (tcp == null) return null; // Not a TCP packet
+
+        TcpPacket.TcpHeader header = tcp.getHeader();
+
+        data.put("Source Port", String.valueOf(header.getSrcPort().valueAsInt()));
+        data.put("Destination Port", String.valueOf(header.getDstPort().valueAsInt()));
+        data.put("Sequence Number", String.valueOf(header.getSequenceNumberAsLong()));
+        data.put("Acknowledgment Number", String.valueOf(header.getAcknowledgmentNumberAsLong()));
+        data.put("Header Length", header.getDataOffsetAsInt() * 4 + " bytes");
+        data.put("Window Size", String.valueOf(header.getWindowAsInt()));
+        data.put("Checksum", String.format("0x%04X", Short.toUnsignedInt(header.getChecksum())));
+        data.put("Flags", getTcpFlags(header));
+
+        return data;
+    }
+
+    private static String getTcpFlags(TcpPacket.TcpHeader header) {
+        StringBuilder flags = new StringBuilder();
+
+        if (header.getSyn()) flags.append("SYN, ");
+        if (header.getAck()) flags.append("ACK, ");
+        if (header.getFin()) flags.append("FIN, ");
+        if (header.getRst()) flags.append("RST, ");
+        if (header.getPsh()) flags.append("PSH, ");
+        if (header.getUrg()) flags.append("URG, ");
+
+        if (flags.length() == 0) {
+            return "None";
+        }
+
+        // Remove trailing ", "
+        flags.setLength(flags.length() - 2);
+        return flags.toString();
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\parser\inspector\UDPInspector.java
+====================================================================================================
+
+package com.tracix.parser.inspector;
+
+import com.tracix.model.CapturedPacket;
+import org.pcap4j.packet.Packet;
+import org.pcap4j.packet.UdpPacket;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class UDPInspector {
+
+    public static Map<String, String> inspect(CapturedPacket capturedPacket) {
+        Map<String, String> data = new LinkedHashMap<>();
+
+        Packet rawPacket = capturedPacket.getRawPacket();
+        if (rawPacket == null) return null;
+
+        UdpPacket udp = rawPacket.get(UdpPacket.class);
+        if (udp == null) return null; // Not a UDP packet
+
+        UdpPacket.UdpHeader header = udp.getHeader();
+
+        data.put("Source Port", String.valueOf(header.getSrcPort().valueAsInt()));
+        data.put("Destination Port", String.valueOf(header.getDstPort().valueAsInt()));
+        data.put("Length", header.getLengthAsInt() + " bytes");
+        data.put("Checksum", String.format("0x%04X", Short.toUnsignedInt(header.getChecksum())));
+
+        return data;
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\parser\PacketParser.java
+====================================================================================================
+
+package com.tracix.parser;
+
+import org.pcap4j.packet.*;
+
+public class PacketParser {
+
+    public static String getProtocol(Packet packet) {
+
+        if (packet.contains(UdpPacket.class)) {
+
+            UdpPacket udp = packet.get(UdpPacket.class);
+
+            int srcPort = udp.getHeader().getSrcPort().valueAsInt();
+            int dstPort = udp.getHeader().getDstPort().valueAsInt();
+
+            if (srcPort == 53 || dstPort == 53)
+                return "DNS";
+
+            if (srcPort == 67 || dstPort == 67
+                    || srcPort == 68 || dstPort == 68)
+                return "DHCP";
+
+            return "UDP";
+        }
+
+        if (packet.contains(TcpPacket.class)) {
+
+            TcpPacket tcp = packet.get(TcpPacket.class);
+
+            int srcPort = tcp.getHeader().getSrcPort().valueAsInt();
+            int dstPort = tcp.getHeader().getDstPort().valueAsInt();
+
+            if (srcPort == 80 || dstPort == 80)
+                return "HTTP";
+
+            if (srcPort == 443 || dstPort == 443)
+                return "HTTPS";
+
+            if (srcPort == 22 || dstPort == 22)
+                return "SSH";
+
+            return "TCP";
+        }
+
+        if (packet.contains(IcmpV4CommonPacket.class))
+            return "ICMP";
+
+        if (packet.contains(ArpPacket.class))
+            return "ARP";
+
+        if (packet.contains(IpV6Packet.class))
+            return "IPv6";
+
+        if (packet.contains(IpV4Packet.class))
+            return "IPv4";
+
+        return "Unknown";
+    }
+
+    public static String getSource(Packet packet) {
+
+        IpV4Packet ipv4 = packet.get(IpV4Packet.class);
+
+        if (ipv4 != null) {
+            return ipv4.getHeader().getSrcAddr().getHostAddress();
+        }
+
+        IpV6Packet ipv6 = packet.get(IpV6Packet.class);
+
+        if (ipv6 != null) {
+            return ipv6.getHeader().getSrcAddr().getHostAddress();
+        }
+
+        return "-";
+    }
+
+    public static String getDestination(Packet packet) {
+
+        IpV4Packet ipv4 = packet.get(IpV4Packet.class);
+
+        if (ipv4 != null) {
+            return ipv4.getHeader().getDstAddr().getHostAddress();
+        }
+
+        IpV6Packet ipv6 = packet.get(IpV6Packet.class);
+
+        if (ipv6 != null) {
+            return ipv6.getHeader().getDstAddr().getHostAddress();
+        }
+
+        return "-";
+    }
+
+    public static String getSourcePort(Packet packet) {
+
+        if (packet.contains(TcpPacket.class)) {
+
+            TcpPacket tcp = packet.get(TcpPacket.class);
+
+            return String.valueOf(
+                    tcp.getHeader().getSrcPort().valueAsInt()
+            );
+        }
+
+        if (packet.contains(UdpPacket.class)) {
+
+            UdpPacket udp = packet.get(UdpPacket.class);
+
+            return String.valueOf(
+                    udp.getHeader().getSrcPort().valueAsInt()
+            );
+        }
+
+        return "-";
+    }
+    public static String getTcpFlags(Packet packet) {
+
+        if (!packet.contains(TcpPacket.class)) {
+            return "";
+        }
+
+        TcpPacket tcp = packet.get(TcpPacket.class);
+
+        StringBuilder flags = new StringBuilder();
+
+        if (tcp.getHeader().getSyn()) flags.append("SYN, ");
+        if (tcp.getHeader().getAck()) flags.append("ACK, ");
+        if (tcp.getHeader().getFin()) flags.append("FIN, ");
+        if (tcp.getHeader().getRst()) flags.append("RST, ");
+        if (tcp.getHeader().getPsh()) flags.append("PSH, ");
+        if (tcp.getHeader().getUrg()) flags.append("URG, ");
+
+        if (flags.length() > 2) {
+            flags.setLength(flags.length() - 2); // Remove last ", "
+        }
+
+        return flags.toString();
+    }
+    public static String getInfo(Packet packet) {
+
+        String protocol = getProtocol(packet);
+
+        switch (protocol) {
+
+            case "TCP":
+                return getSourcePort(packet)
+                        + " → "
+                        + getDestinationPort(packet)
+                        + " [" + getTcpFlags(packet) + "]";
+
+            case "UDP":
+                return getSourcePort(packet)
+                        + " → "
+                        + getDestinationPort(packet);
+
+            case "HTTP":
+                return "HTTP Data";
+
+            case "HTTPS":
+                return "HTTPS Data";
+
+            case "DNS":
+                return "DNS Query";
+
+            case "ARP":
+                return "ARP Packet";
+
+            case "ICMP":
+                return "ICMP Packet";
+
+            default:
+                return "-";
+        }
+    }
+
+    public static String getDestinationPort(Packet packet) {
+
+        if (packet.contains(TcpPacket.class)) {
+
+            TcpPacket tcp = packet.get(TcpPacket.class);
+
+            return String.valueOf(
+                    tcp.getHeader().getDstPort().valueAsInt()
+            );
+        }
+
+        if (packet.contains(UdpPacket.class)) {
+
+            UdpPacket udp = packet.get(UdpPacket.class);
+
+            return String.valueOf(
+                    udp.getHeader().getDstPort().valueAsInt()
+            );
+        }
+
+        return "-";
+    }
+
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\service\CaptureService.java
+====================================================================================================
+
+package com.tracix.service;
+
+import org.pcap4j.core.PcapHandle;
+import org.pcap4j.core.PcapNetworkInterface;
+import org.pcap4j.core.Pcaps;
+import org.pcap4j.packet.Packet;
+
+import java.util.List;
+
+public class CaptureService {
+
+    private volatile boolean capturing = false;
+    private volatile boolean paused = false;
+    private PcapHandle handle;
+    private Thread captureThread;
+
+    public synchronized boolean startCapture(String selectedInterface,
+                                             PacketListener listener) {
+
+        if (capturing) {
+            System.out.println("Capture is already running.");
+            return false;
+        }
+
+        capturing = true;
+        paused = false;
+
+        captureThread = new Thread(() -> {
+
+            try {
+
+                List<PcapNetworkInterface> devices = Pcaps.findAllDevs();
+
+                PcapNetworkInterface selectedDevice = null;
+
+                for (PcapNetworkInterface device : devices) {
+
+                    String name = device.getDescription();
+
+                    if (name == null || name.isBlank()) {
+                        name = device.getName();
+                    }
+
+                    if (name.equals(selectedInterface)) {
+                        selectedDevice = device;
+                        break;
+                    }
+                }
+
+                if (selectedDevice == null) {
+                    System.out.println("Interface not found.");
+                    capturing = false;
+                    return;
+                }
+
+                handle = selectedDevice.openLive(
+                        65536,
+                        PcapNetworkInterface.PromiscuousMode.NONPROMISCUOUS,
+                        50
+                );
+
+                System.out.println("Capture Started: " + selectedInterface);
+
+                while (capturing) {
+
+                    Packet packet = handle.getNextPacket();
+
+                    if (packet != null && !paused) {
+                        listener.onPacketCaptured(packet);
+                    }
+
+                }
+
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                closeHandle();
+                capturing = false;
+                captureThread = null;
+            }
+
+        });
+
+        captureThread.setDaemon(true);
+        captureThread.start();
+
+        return true;
+    }
+
+    public synchronized void stopCapture() {
+
+        capturing = false;
+        paused = false;
+
+        if (captureThread != null) {
+            captureThread.interrupt();
+        }
+    }
+
+    public void pauseCapture() {
+        paused = true;
+    }
+
+    public void resumeCapture() {
+        paused = false;
+    }
+
+    public boolean isCapturing() {
+        return capturing;
+    }
+
+    public boolean isPaused() {
+        return paused;
+    }
+
+    private void closeHandle() {
+
+        if (handle != null && handle.isOpen()) {
+            handle.close();
+        }
+
+        handle = null;
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\service\NetworkService.java
+====================================================================================================
+
+package com.tracix.service;
+
+import org.pcap4j.core.PcapNetworkInterface;
+import org.pcap4j.core.Pcaps;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class NetworkService {
+
+    public List<String> getNetworkInterfaces() {
+
+        List<String> interfaces = new ArrayList<>();
+
+        try {
+
+            List<PcapNetworkInterface> devices = Pcaps.findAllDevs();
+
+            if (devices != null) {
+
+                for (PcapNetworkInterface device : devices) {
+
+                    String name = device.getDescription();
+
+                    if (name == null || name.isBlank()) {
+                        name = device.getName();
+                    }
+
+                    interfaces.add(name);
+                }
+            }
+
+        } catch (Exception e) {
+            interfaces.add("Error: " + e.getMessage());
+        }
+
+        return interfaces;
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\service\PacketInspectionService.java
+====================================================================================================
+
+package com.tracix.service;
+
+import com.tracix.model.CapturedPacket;
+import com.tracix.model.InspectionResult;
+import com.tracix.parser.inspector.*;
+
+public class PacketInspectionService {
+
+    public InspectionResult inspect(CapturedPacket capturedPacket) {
+
+        InspectionResult result = new InspectionResult();
+
+        if (capturedPacket == null) {
+            return result;
+        }
+
+        // 1. Frame
+        result.addLayer("Frame", FrameInspector.inspect(capturedPacket));
+
+        if (capturedPacket.getRawPacket() == null) {
+            return result;
+        }
+
+        // 2. Ethernet
+        result.addLayer("Ethernet", EthernetInspector.inspect(capturedPacket));
+
+        // 3. IPv4
+        result.addLayer("IPv4", IPv4Inspector.inspect(capturedPacket));
+
+        // 4. TCP
+        result.addLayer("TCP", TCPInspector.inspect(capturedPacket));
+
+        // 5. UDP
+        result.addLayer("UDP", UDPInspector.inspect(capturedPacket));
+
+        // Future: DNS, HTTP, ARP, ICMP will go here
+
+        return result;
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\service\PacketListener.java
+====================================================================================================
+
+package com.tracix.service;
+
+import org.pcap4j.packet.Packet;
+
+public interface PacketListener {
+
+    void onPacketCaptured(Packet packet);
+
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\statistics\StatisticsService.java
+====================================================================================================
+
+package com.tracix.statistics;
+
+import com.tracix.model.CapturedPacket;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public class StatisticsService {
+
+    private int totalPackets = 0;
+    private long totalBytes = 0;
+    private long firstPacketTimeMillis = 0;
+    private long lastRateSampleTimeMillis = 0;
+    private int lastRateSamplePackets = 0;
+    private long lastRateSampleBytes = 0;
+    private double packetsPerSecond = 0;
+    private double bytesPerSecond = 0;
+
+    private final Map<String, Integer> protocolCounts = new HashMap<>();
+
+    public synchronized void addPacket(CapturedPacket packet) {
+
+        long now = System.currentTimeMillis();
+
+        totalPackets++;
+
+        totalBytes += packet.getLength();
+
+        protocolCounts.merge(packet.getProtocol(), 1, Integer::sum);
+
+        updateRates(now);
+    }
+
+    public synchronized int getTotalPackets() {
+        return totalPackets;
+    }
+
+    public synchronized long getTotalBytes() {
+        return totalBytes;
+    }
+
+    public synchronized int getProtocolCount(String protocol) {
+        return protocolCounts.getOrDefault(protocol, 0);
+    }
+
+    public synchronized int getTcpPackets() {
+        return getProtocolCount("TCP")
+                + getProtocolCount("HTTP")
+                + getProtocolCount("HTTPS")
+                + getProtocolCount("SSH");
+    }
+
+    public synchronized int getUdpPackets() {
+        return getProtocolCount("UDP");
+    }
+
+    public synchronized int getDnsPackets() {
+        return getProtocolCount("DNS");
+    }
+
+    public synchronized int getArpPackets() {
+        return getProtocolCount("ARP");
+    }
+
+    public synchronized int getHttpsPackets() {
+        return getProtocolCount("HTTPS");
+    }
+
+    public synchronized double getPacketsPerSecond() {
+        return packetsPerSecond;
+    }
+
+    public synchronized double getBytesPerSecond() {
+        return bytesPerSecond;
+    }
+
+    public synchronized double getAveragePacketSize() {
+
+        if (totalPackets == 0) {
+            return 0;
+        }
+
+        return (double) totalBytes / totalPackets;
+    }
+
+    public synchronized void reset() {
+
+        totalPackets = 0;
+        totalBytes = 0;
+        firstPacketTimeMillis = 0;
+        lastRateSampleTimeMillis = 0;
+        lastRateSamplePackets = 0;
+        lastRateSampleBytes = 0;
+        packetsPerSecond = 0;
+        bytesPerSecond = 0;
+        protocolCounts.clear();
+    }
+
+    private void updateRates(long now) {
+
+        if (firstPacketTimeMillis == 0) {
+            firstPacketTimeMillis = now;
+            lastRateSampleTimeMillis = now;
+            lastRateSamplePackets = totalPackets;
+            lastRateSampleBytes = totalBytes;
+            return;
+        }
+
+        long elapsedMillis = now - lastRateSampleTimeMillis;
+
+        if (elapsedMillis < 1000) {
+            return;
+        }
+
+        double elapsedSeconds = elapsedMillis / 1000.0;
+
+        packetsPerSecond =
+                (totalPackets - lastRateSamplePackets) / elapsedSeconds;
+
+        bytesPerSecond =
+                (totalBytes - lastRateSampleBytes) / elapsedSeconds;
+
+        lastRateSampleTimeMillis = now;
+        lastRateSamplePackets = totalPackets;
+        lastRateSampleBytes = totalBytes;
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\DashboardView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+import com.tracix.controller.DashboardController;
+import com.tracix.model.CapturedPacket;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
+import javafx.application.Platform;
+import javafx.beans.property.SimpleIntegerProperty;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
+import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
+import javafx.geometry.Pos;
+import javafx.scene.Parent;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import javafx.collections.ListChangeListener;
+import javafx.scene.input.ScrollEvent;
+import javafx.util.Duration;
+
+import java.util.Locale;
+
+public class DashboardView {
+
+    public Parent createView() {
+
+        DashboardController controller = new DashboardController();
+
+        BorderPane root = new BorderPane();
+        root.setPadding(new Insets(10));
+
+        // =========================
+        // Top Toolbar
+        // =========================
+
+        Label title = new Label("Tracix");
+        title.setStyle("-fx-font-size:24px; -fx-font-weight:bold;");
+
+        Label status = new Label("● Ready");
+        status.setStyle("-fx-text-fill:#228822;");
+
+        StatusBarView statusBar = new StatusBarView();
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        HBox topBar = new HBox(10, title, spacer, status);
+        topBar.setAlignment(Pos.CENTER_LEFT);
+        topBar.setPadding(new Insets(10));
+
+        // =========================
+        // Statistics
+        // =========================
+        TextField searchField = new TextField();
+        searchField.setPromptText("Search packet no, IP, port, protocol, info...");
+        searchField.setPrefWidth(250);
+        searchField.setMaxWidth(Double.MAX_VALUE);
+
+        Label packets = new Label("Packets Captured : 0");
+        Label tcpPackets = new Label("TCP Packets : 0");
+        Label udpPackets = new Label("UDP Packets : 0");
+        Label dnsPackets = new Label("DNS Packets : 0");
+        Label arpPackets = new Label("ARP Packets : 0");
+        VBox stats = new VBox(
+                10,
+                packets,
+                tcpPackets,
+                udpPackets,
+                dnsPackets,
+                arpPackets
+        );
+
+        // =========================
+        // Packet Table
+        // =========================
+
+        TableView<CapturedPacket> packetTable = new TableView<>();
+
+        ObservableList<CapturedPacket> packetData =
+                FXCollections.observableArrayList();
+
+        FilteredList<CapturedPacket> filteredPackets =
+                new FilteredList<>(packetData, p -> true);
+
+        packetTable.setItems(filteredPackets);
+
+        // Packet Number
+        TableColumn<CapturedPacket, Number> numberCol =
+                new TableColumn<>("No.");
+
+        numberCol.setCellValueFactory(data ->
+                new SimpleIntegerProperty(data.getValue().getNumber()));
+
+        // Time
+        TableColumn<CapturedPacket, String> timeCol =
+                new TableColumn<>("Time");
+
+        timeCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getTime()));
+
+        // Source IP
+        TableColumn<CapturedPacket, String> sourceCol =
+                new TableColumn<>("Source");
+
+        sourceCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getSource()));
+
+        // Source Port
+        TableColumn<CapturedPacket, String> sourcePortCol =
+                new TableColumn<>("Src Port");
+
+        sourcePortCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getSourcePort()));
+
+        // Destination IP
+        TableColumn<CapturedPacket, String> destinationCol =
+                new TableColumn<>("Destination");
+
+        destinationCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getDestination()));
+
+        // Destination Port
+        TableColumn<CapturedPacket, String> destinationPortCol =
+                new TableColumn<>("Dst Port");
+
+        destinationPortCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getDestinationPort()));
+
+        // Protocol
+        TableColumn<CapturedPacket, String> protocolCol =
+                new TableColumn<>("Protocol");
+        TableColumn<CapturedPacket, String> infoCol =
+                new TableColumn<>("Info");
+
+        infoCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getInfo()));
+
+        infoCol.setPrefWidth(250);
+
+        protocolCol.setCellValueFactory(data ->
+                new SimpleStringProperty(data.getValue().getProtocol()));
+
+        // Length
+        TableColumn<CapturedPacket, Number> lengthCol =
+                new TableColumn<>("Length");
+
+        lengthCol.setCellValueFactory(data ->
+                new SimpleIntegerProperty(data.getValue().getLength()));
+
+        // Column Widths
+        numberCol.setPrefWidth(60);
+        timeCol.setPrefWidth(90);
+        sourceCol.setPrefWidth(170);
+        sourcePortCol.setPrefWidth(90);
+        destinationCol.setPrefWidth(170);
+        destinationPortCol.setPrefWidth(90);
+        protocolCol.setPrefWidth(100);
+        lengthCol.setPrefWidth(80);
+
+        packetTable.getColumns().addAll(
+                numberCol,
+                timeCol,
+                sourceCol,
+                sourcePortCol,
+                destinationCol,
+                destinationPortCol,
+                protocolCol,
+                infoCol,
+                lengthCol
+        );
+
+        VBox.setVgrow(packetTable, Priority.ALWAYS);
+
+        PacketDetailsView packetDetailsView = new PacketDetailsView();
+        PacketTreeView packetTreeView = new PacketTreeView();
+        HexViewerView hexViewerView = new HexViewerView();
+
+        final CapturedPacket[] pinnedSelection = {null};
+
+        Runnable syncInspectorToSelection = () -> {
+            CapturedPacket selected = packetTable.getSelectionModel().getSelectedItem();
+            pinnedSelection[0] = selected;
+            packetDetailsView.showPacket(selected);
+            packetTreeView.showPacket(selected);
+            hexViewerView.showPacket(selected);
+        };
+
+        Runnable syncInspectorToPinned = () -> {
+            packetDetailsView.showPacket(pinnedSelection[0]);
+            packetTreeView.showPacket(pinnedSelection[0]);
+            hexViewerView.showPacket(pinnedSelection[0]);
+        };
+
+        SplitPane packetInspector = new SplitPane();
+        packetInspector.setOrientation(Orientation.VERTICAL);
+        packetInspector.getItems().addAll(
+                packetDetailsView.getView(),
+                packetTreeView.getView(),
+                hexViewerView.getView()
+        );
+        packetInspector.setDividerPositions(0.36, 0.68);
+        packetInspector.setPrefWidth(440);
+
+        CheckBox autoScrollCheckBox = new CheckBox("Auto Scroll");
+        autoScrollCheckBox.setSelected(true);
+
+        final boolean[] userBrowsingHistory = {false};
+        final boolean[] programmaticScroll = {false};
+
+        packetTable.getSelectionModel()
+                .selectedItemProperty()
+                .addListener((observable, oldPacket, selectedPacket) -> {
+                    syncInspectorToSelection.run();
+
+                    if (selectedPacket != null
+                            && !filteredPackets.isEmpty()
+                            && autoScrollCheckBox.isSelected()) {
+                        CapturedPacket latest =
+                                filteredPackets.get(filteredPackets.size() - 1);
+                        if (selectedPacket != latest) {
+                            userBrowsingHistory[0] = true;
+                        }
+                    }
+                });
+
+        autoScrollCheckBox.selectedProperty().addListener((obs, wasSelected, isSelected) -> {
+            if (isSelected) {
+                userBrowsingHistory[0] = false;
+                scrollToLatestPacket(
+                        packetTable,
+                        packetData,
+                        programmaticScroll
+                );
+            }
+        });
+
+        Runnable pauseAutoScrollFollow = () -> {
+            if (autoScrollCheckBox.isSelected()) {
+                userBrowsingHistory[0] = true;
+            }
+        };
+
+        packetTable.addEventFilter(ScrollEvent.SCROLL, event -> {
+            if (!programmaticScroll[0]) {
+                pauseAutoScrollFollow.run();
+            }
+        });
+
+        packetTable.skinProperty().addListener((obs, oldSkin, newSkin) -> {
+            if (newSkin == null) {
+                return;
+            }
+
+            ScrollBar verticalScrollBar =
+                    (ScrollBar) packetTable.lookup(".scroll-bar:vertical");
+
+            if (verticalScrollBar == null) {
+                return;
+            }
+
+            verticalScrollBar.valueProperty().addListener((valueObs, oldValue, newValue) -> {
+                if (programmaticScroll[0]) {
+                    return;
+                }
+
+                if (isScrollBarAtBottom(verticalScrollBar)) {
+                    if (autoScrollCheckBox.isSelected()) {
+                        userBrowsingHistory[0] = false;
+                    }
+                } else {
+                    pauseAutoScrollFollow.run();
+                }
+            });
+        });
+
+        packetData.addListener((ListChangeListener<CapturedPacket>) change -> {
+            while (change.next()) {
+                if (!change.wasAdded()
+                        || !autoScrollCheckBox.isSelected()
+                        || userBrowsingHistory[0]) {
+                    continue;
+                }
+
+                Platform.runLater(() -> scrollToLatestPacket(
+                        packetTable,
+                        packetData,
+                        programmaticScroll
+                ));
+            }
+        });
+
+        // =========================
+        // Protocol Filter
+        // =========================
+
+        ComboBox<String> protocolFilter = new ComboBox<>();
+
+        protocolFilter.getItems().addAll(
+                "All",
+                "TCP",
+                "UDP",
+                "HTTP",
+                "HTTPS",
+                "DNS",
+                "ARP",
+                "ICMP"
+        );
+
+        protocolFilter.setValue("All");
+
+        HBox.setHgrow(searchField, Priority.ALWAYS);
+        protocolFilter.setPrefWidth(130);
+
+        Runnable updatePacketFilter = () -> {
+            filteredPackets.setPredicate(packet ->
+                    matchesProtocol(packet, protocolFilter.getValue())
+                            && matchesSearch(packet, searchField.getText()));
+
+            if (pinnedSelection[0] != null) {
+                if (filteredPackets.contains(pinnedSelection[0])) {
+                    packetTable.getSelectionModel().select(pinnedSelection[0]);
+                } else {
+                    packetTable.getSelectionModel().clearSelection();
+                    syncInspectorToPinned.run();
+                }
+            }
+        };
+
+        protocolFilter.setOnAction(e -> updatePacketFilter.run());
+
+        searchField.textProperty().addListener((observable, oldText, newText) ->
+                updatePacketFilter.run());
+
+        HBox filterBar = new HBox(10, searchField, protocolFilter, autoScrollCheckBox);
+        filterBar.setAlignment(Pos.CENTER_LEFT);
+
+        VBox centerPanel = new VBox(
+                15,
+                filterBar,
+                stats,
+                packetTable
+        );
+
+        centerPanel.setPadding(new Insets(10));
+
+        // =========================
+        // Left Panel
+        // =========================
+
+        Label interfaceHeading = new Label("Network Interfaces");
+
+        ListView<String> interfaceList = new ListView<>();
+        interfaceList.setPrefSize(20, 400);
+
+        controller.loadInterfaces(interfaceList);
+
+        Button refreshButton = new Button("Refresh");
+        Button startCaptureButton = new Button("Start Capture");
+        Button stopCaptureButton = new Button("Stop Capture");
+        Button pauseCaptureButton = new Button("Pause Capture");
+        Button resumeCaptureButton = new Button("Resume Capture");
+        Button clearPacketsButton = new Button("Clear Packets");
+
+        refreshButton.setMaxWidth(Double.MAX_VALUE);
+        startCaptureButton.setMaxWidth(Double.MAX_VALUE);
+        stopCaptureButton.setMaxWidth(Double.MAX_VALUE);
+        pauseCaptureButton.setMaxWidth(Double.MAX_VALUE);
+        resumeCaptureButton.setMaxWidth(Double.MAX_VALUE);
+        clearPacketsButton.setMaxWidth(Double.MAX_VALUE);
+        stopCaptureButton.setDisable(true);
+        pauseCaptureButton.setDisable(true);
+        resumeCaptureButton.setDisable(true);
+
+        refreshButton.setOnAction(e ->
+                controller.loadInterfaces(interfaceList));
+
+        startCaptureButton.setOnAction(e ->
+                controller.startCapture(
+                        interfaceList,
+                        packets,
+                        tcpPackets,
+                        udpPackets,
+                        dnsPackets,
+                        arpPackets,
+                        status,
+                        statusBar,
+                        startCaptureButton,
+                        stopCaptureButton,
+                        pauseCaptureButton,
+                        resumeCaptureButton,
+                        packetData
+                ));
+
+        stopCaptureButton.setOnAction(e ->
+                controller.stopCapture(
+                        status,
+                        statusBar,
+                        startCaptureButton,
+                        stopCaptureButton,
+                        pauseCaptureButton,
+                        resumeCaptureButton
+                ));
+
+        pauseCaptureButton.setOnAction(e ->
+                controller.pauseCapture(
+                        status,
+                        statusBar,
+                        pauseCaptureButton,
+                        resumeCaptureButton
+                ));
+
+        resumeCaptureButton.setOnAction(e ->
+                controller.resumeCapture(
+                        status,
+                        statusBar,
+                        pauseCaptureButton,
+                        resumeCaptureButton
+                ));
+
+        clearPacketsButton.setOnAction(e ->
+                controller.clearPackets(
+                        packetData,
+                        packets,
+                        tcpPackets,
+                        udpPackets,
+                        dnsPackets,
+                        arpPackets,
+                        statusBar,
+                        () -> {
+                            pinnedSelection[0] = null;
+                            userBrowsingHistory[0] = false;
+                            packetTable.getSelectionModel().clearSelection();
+                            syncInspectorToPinned.run();
+                        }
+                ));
+
+        Timeline statusRefreshTimeline = new Timeline(
+                new KeyFrame(Duration.seconds(1), event ->
+                        controller.refreshStatusBar(statusBar))
+        );
+        statusRefreshTimeline.setCycleCount(Timeline.INDEFINITE);
+        statusRefreshTimeline.play();
+
+        VBox leftPanel = new VBox(
+                10,
+                interfaceHeading,
+                interfaceList,
+                refreshButton,
+                startCaptureButton,
+                stopCaptureButton,
+                pauseCaptureButton,
+                resumeCaptureButton,
+                clearPacketsButton
+        );
+
+        leftPanel.setPadding(new Insets(10));
+
+        // =========================
+        // Layout
+        // =========================
+
+        root.setTop(topBar);
+        root.setLeft(leftPanel);
+        root.setCenter(centerPanel);
+        root.setRight(packetInspector);
+        root.setBottom(statusBar.getView());
+
+        return root;
+    }
+
+    private void scrollToLatestPacket(
+            TableView<CapturedPacket> packetTable,
+            ObservableList<CapturedPacket> packetData,
+            boolean[] programmaticScroll
+    ) {
+
+        if (packetData.isEmpty()) {
+            return;
+        }
+
+        CapturedPacket latest = packetData.get(packetData.size() - 1);
+        programmaticScroll[0] = true;
+        packetTable.getSelectionModel().select(latest);
+        packetTable.scrollTo(latest);
+        Platform.runLater(() ->
+                Platform.runLater(() -> programmaticScroll[0] = false));
+    }
+
+    private boolean isScrollBarAtBottom(ScrollBar scrollBar) {
+        return scrollBar.getValue() >= scrollBar.getMax();
+    }
+
+    private boolean matchesProtocol(CapturedPacket packet, String selectedProtocol) {
+
+        if (selectedProtocol == null || "All".equals(selectedProtocol)) {
+            return true;
+        }
+
+        return safe(packet.getProtocol()).equalsIgnoreCase(selectedProtocol);
+    }
+
+    private boolean matchesSearch(CapturedPacket packet, String searchText) {
+
+        String query = safe(searchText).trim().toLowerCase(Locale.ROOT);
+
+        if (query.isEmpty()) {
+            return true;
+        }
+
+        String searchableText = String.join(
+                " ",
+                String.valueOf(packet.getNumber()),
+                safe(packet.getTime()),
+                safe(packet.getSource()),
+                safe(packet.getSourcePort()),
+                safe(packet.getDestination()),
+                safe(packet.getDestinationPort()),
+                safe(packet.getProtocol()),
+                safe(packet.getInfo()),
+                String.valueOf(packet.getLength())
+        ).toLowerCase(Locale.ROOT);
+
+        String[] terms = query.split("\\s+");
+
+        for (String term : terms) {
+            if (!searchableText.contains(term)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private String safe(String value) {
+
+        if (value == null) {
+            return "";
+        }
+
+        return value;
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\HexViewerView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+import com.tracix.model.CapturedPacket;
+import javafx.geometry.Insets;
+import javafx.scene.Parent;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextArea;
+import javafx.scene.layout.VBox;
+import javafx.scene.text.Font;
+import org.pcap4j.packet.Packet;
+
+public class HexViewerView {
+
+    private static final int BYTES_PER_LINE = 16;
+
+    private final VBox root;
+    private final TextArea hexArea;
+
+    public HexViewerView() {
+
+        Label heading = new Label("Hex Viewer");
+        heading.setStyle("-fx-font-size:18px; -fx-font-weight:bold;");
+
+        hexArea = new TextArea();
+        hexArea.setEditable(false);
+        hexArea.setWrapText(false);
+        hexArea.setFont(Font.font("Consolas", 12));
+        hexArea.setStyle("-fx-control-inner-background:#101418; -fx-text-fill:#e8edf2;");
+
+        root = new VBox(10, heading, hexArea);
+        root.setPadding(new Insets(10));
+        root.setPrefWidth(420);
+        root.setMinWidth(360);
+
+        clear();
+    }
+
+    public void showPacket(CapturedPacket capturedPacket) {
+
+        if (capturedPacket == null || capturedPacket.getRawPacket() == null) {
+            clear();
+            return;
+        }
+
+        Packet packet = capturedPacket.getRawPacket();
+        byte[] rawData = packet.getRawData();
+
+        if (rawData == null || rawData.length == 0) {
+            hexArea.setText("No raw bytes available.");
+            return;
+        }
+
+        hexArea.setText(formatHex(rawData));
+        hexArea.positionCaret(0);
+    }
+
+    public void clear() {
+        hexArea.setText("Select a packet to see raw bytes.");
+    }
+
+    public Parent getView() {
+        return root;
+    }
+
+    private String formatHex(byte[] data) {
+
+        StringBuilder builder = new StringBuilder();
+
+        for (int offset = 0; offset < data.length; offset += BYTES_PER_LINE) {
+
+            builder.append(String.format("%04X  ", offset));
+
+            StringBuilder ascii = new StringBuilder();
+
+            for (int i = 0; i < BYTES_PER_LINE; i++) {
+
+                int index = offset + i;
+
+                if (index < data.length) {
+                    int value = Byte.toUnsignedInt(data[index]);
+                    builder.append(String.format("%02X ", value));
+                    ascii.append(toPrintableAscii(value));
+                } else {
+                    builder.append("   ");
+                    ascii.append(" ");
+                }
+
+                if (i == 7) {
+                    builder.append(" ");
+                }
+            }
+
+            builder.append(" |");
+            builder.append(ascii);
+            builder.append("|");
+            builder.append(System.lineSeparator());
+        }
+
+        return builder.toString();
+    }
+
+    private char toPrintableAscii(int value) {
+
+        if (value >= 32 && value <= 126) {
+            return (char) value;
+        }
+
+        return '.';
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\PacketDetailsView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+import com.tracix.model.CapturedPacket;
+import com.tracix.model.InspectionResult;
+import com.tracix.service.PacketInspectionService;
+import javafx.geometry.Insets;
+import javafx.scene.Parent;
+import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.VBox;
+
+import java.util.Map;
+
+public class PacketDetailsView {
+
+    private final VBox root;
+    private final VBox content;
+    private final PacketInspectionService inspectionService = new PacketInspectionService();
+
+    public PacketDetailsView() {
+
+        Label heading = new Label("Packet Details");
+        heading.setStyle("-fx-font-size:18px; -fx-font-weight:bold;");
+
+        content = new VBox(12);
+        content.setPadding(new Insets(10));
+
+        ScrollPane scrollPane = new ScrollPane(content);
+        scrollPane.setFitToWidth(true);
+        scrollPane.setStyle("-fx-background-color:transparent;");
+
+        root = new VBox(10, heading, scrollPane);
+        root.setPadding(new Insets(10));
+        root.setPrefWidth(360);
+        root.setMinWidth(320);
+
+        clear();
+    }
+
+    public void showPacket(CapturedPacket capturedPacket) {
+
+        content.getChildren().clear();
+
+        if (capturedPacket == null) {
+            clear();
+            return;
+        }
+
+        // Let the engine do the heavy lifting
+        InspectionResult result = inspectionService.inspect(capturedPacket);
+
+        // Loop through the layers (Frame, Ethernet, IPv4, TCP, etc.)
+        for (Map.Entry<String, Map<String, String>> layer : result.getLayers().entrySet()) {
+
+            String layerName = layer.getKey();
+            Map<String, String> fields = layer.getValue();
+
+            if (fields != null && !fields.isEmpty()) {
+                addSection(layerName, fields);
+            }
+        }
+    }
+
+    public void clear() {
+        content.getChildren().clear();
+        Label empty = new Label("Select a packet to see details.");
+        empty.setStyle("-fx-text-fill:#666666;");
+        content.getChildren().add(empty);
+    }
+
+    public Parent getView() {
+        return root;
+    }
+
+    private void addSection(String title, Map<String, String> fields) {
+
+        Label titleLabel = new Label(title);
+        titleLabel.setStyle("-fx-font-weight:bold; -fx-font-size:14px;");
+
+        GridPane grid = new GridPane();
+        grid.setHgap(10);
+        grid.setVgap(6);
+
+        int rowIndex = 0;
+        for (Map.Entry<String, String> entry : fields.entrySet()) {
+            Label nameLabel = new Label(entry.getKey() + ":");
+            nameLabel.setStyle("-fx-font-weight:bold;");
+
+            Label valueLabel = new Label(entry.getValue());
+            valueLabel.setWrapText(true);
+
+            grid.add(nameLabel, 0, rowIndex);
+            grid.add(valueLabel, 1, rowIndex);
+            rowIndex++;
+        }
+
+        VBox section = new VBox(6, titleLabel, grid);
+        section.setPadding(new Insets(10));
+        section.setStyle(
+                "-fx-border-color:#d0d0d0;"
+                        + "-fx-border-radius:6;"
+                        + "-fx-background-radius:6;"
+                        + "-fx-background-color:#f8f8f8;"
+        );
+
+        content.getChildren().add(section);
+    }
+}
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\PacketTableView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+public class PacketTableView {
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\PacketTreeView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+import com.tracix.model.CapturedPacket;
+import javafx.geometry.Insets;
+import javafx.scene.Parent;
+import javafx.scene.control.Label;
+import javafx.scene.control.TreeItem;
+import javafx.scene.control.TreeView;
+import javafx.scene.layout.VBox;
+import org.pcap4j.packet.ArpPacket;
+import org.pcap4j.packet.EthernetPacket;
+import org.pcap4j.packet.IcmpV4CommonPacket;
+import org.pcap4j.packet.IpV4Packet;
+import org.pcap4j.packet.IpV6Packet;
+import org.pcap4j.packet.Packet;
+import org.pcap4j.packet.TcpPacket;
+import org.pcap4j.packet.UdpPacket;
+
+public class PacketTreeView {
+
+    private final VBox root;
+    private final TreeView<String> treeView;
+
+    public PacketTreeView() {
+
+        Label heading = new Label("Packet Tree");
+        heading.setStyle("-fx-font-size:18px; -fx-font-weight:bold;");
+
+        treeView = new TreeView<>();
+        treeView.setShowRoot(true);
+
+        root = new VBox(10, heading, treeView);
+        root.setPadding(new Insets(10));
+        root.setPrefWidth(420);
+        root.setMinWidth(360);
+
+        clear();
+    }
+
+    public void showPacket(CapturedPacket capturedPacket) {
+
+        if (capturedPacket == null || capturedPacket.getRawPacket() == null) {
+            clear();
+            return;
+        }
+
+        Packet packet = capturedPacket.getRawPacket();
+
+        TreeItem<String> frameItem = expandedItem(
+                "Frame " + capturedPacket.getNumber()
+                        + " - " + capturedPacket.getLength() + " bytes"
+        );
+
+        addField(frameItem, "Time", capturedPacket.getTime());
+        addField(frameItem, "Protocol", capturedPacket.getProtocol());
+        addField(frameItem, "Info", capturedPacket.getInfo());
+
+        TreeItem<String> parent = frameItem;
+
+        EthernetPacket ethernet = packet.get(EthernetPacket.class);
+
+        if (ethernet != null) {
+            TreeItem<String> ethernetItem = createEthernetItem(ethernet);
+            frameItem.getChildren().add(ethernetItem);
+            parent = ethernetItem;
+        }
+
+        ArpPacket arp = packet.get(ArpPacket.class);
+
+        if (arp != null) {
+            parent.getChildren().add(createArpItem(arp));
+        }
+
+        IpV4Packet ipv4 = packet.get(IpV4Packet.class);
+
+        if (ipv4 != null) {
+            TreeItem<String> ipv4Item = createIpv4Item(ipv4);
+            parent.getChildren().add(ipv4Item);
+            parent = ipv4Item;
+        } else {
+            IpV6Packet ipv6 = packet.get(IpV6Packet.class);
+
+            if (ipv6 != null) {
+                TreeItem<String> ipv6Item = createIpv6Item(ipv6);
+                parent.getChildren().add(ipv6Item);
+                parent = ipv6Item;
+            }
+        }
+
+        TcpPacket tcp = packet.get(TcpPacket.class);
+
+        if (tcp != null) {
+            TreeItem<String> tcpItem = createTcpItem(tcp);
+            parent.getChildren().add(tcpItem);
+            addPayload(tcpItem, tcp.getPayload());
+        } else {
+            UdpPacket udp = packet.get(UdpPacket.class);
+
+            if (udp != null) {
+                TreeItem<String> udpItem = createUdpItem(udp);
+                parent.getChildren().add(udpItem);
+                addPayload(udpItem, udp.getPayload());
+            } else {
+                IcmpV4CommonPacket icmp = packet.get(IcmpV4CommonPacket.class);
+
+                if (icmp != null) {
+                    TreeItem<String> icmpItem = createIcmpItem(icmp);
+                    parent.getChildren().add(icmpItem);
+                    addPayload(icmpItem, icmp.getPayload());
+                }
+            }
+        }
+
+        treeView.setRoot(frameItem);
+    }
+
+    public void clear() {
+        treeView.setRoot(expandedItem("Select a packet to see protocol tree."));
+    }
+
+    public Parent getView() {
+        return root;
+    }
+
+    private TreeItem<String> createEthernetItem(EthernetPacket ethernet) {
+
+        EthernetPacket.EthernetHeader header = ethernet.getHeader();
+        TreeItem<String> item = expandedItem("Ethernet");
+
+        addField(item, "Source MAC", value(header.getSrcAddr()));
+        addField(item, "Destination MAC", value(header.getDstAddr()));
+        addField(item, "Type", value(header.getType()));
+
+        return item;
+    }
+
+    private TreeItem<String> createArpItem(ArpPacket arp) {
+
+        ArpPacket.ArpHeader header = arp.getHeader();
+        TreeItem<String> item = expandedItem("ARP");
+
+        addField(item, "Operation", value(header.getOperation()));
+        addField(item, "Sender MAC", value(header.getSrcHardwareAddr()));
+        addField(item, "Sender IP", value(header.getSrcProtocolAddr()));
+        addField(item, "Target MAC", value(header.getDstHardwareAddr()));
+        addField(item, "Target IP", value(header.getDstProtocolAddr()));
+
+        return item;
+    }
+
+    private TreeItem<String> createIpv4Item(IpV4Packet ipv4) {
+
+        IpV4Packet.IpV4Header header = ipv4.getHeader();
+        TreeItem<String> item = expandedItem("IPv4");
+
+        addField(item, "Source IP", value(header.getSrcAddr()));
+        addField(item, "Destination IP", value(header.getDstAddr()));
+        addField(item, "TTL", String.valueOf(header.getTtlAsInt()));
+        addField(item, "Protocol", value(header.getProtocol()));
+        addField(item, "Total Length", header.getTotalLengthAsInt() + " bytes");
+        addField(item, "Header Checksum", hexShort(header.getHeaderChecksum()));
+
+        return item;
+    }
+
+    private TreeItem<String> createIpv6Item(IpV6Packet ipv6) {
+
+        IpV6Packet.IpV6Header header = ipv6.getHeader();
+        TreeItem<String> item = expandedItem("IPv6");
+
+        addField(item, "Source IP", value(header.getSrcAddr()));
+        addField(item, "Destination IP", value(header.getDstAddr()));
+        addField(item, "Hop Limit", String.valueOf(header.getHopLimitAsInt()));
+        addField(item, "Next Header", value(header.getNextHeader()));
+        addField(item, "Payload Length", header.getPayloadLengthAsInt() + " bytes");
+
+        return item;
+    }
+
+    private TreeItem<String> createTcpItem(TcpPacket tcp) {
+
+        TcpPacket.TcpHeader header = tcp.getHeader();
+        TreeItem<String> item = expandedItem("TCP");
+
+        addField(item, "Source Port", String.valueOf(header.getSrcPort().valueAsInt()));
+        addField(item, "Destination Port", String.valueOf(header.getDstPort().valueAsInt()));
+        addField(item, "Sequence", String.valueOf(header.getSequenceNumberAsLong()));
+        addField(item, "Acknowledgment", String.valueOf(header.getAcknowledgmentNumberAsLong()));
+        addField(item, "Flags", getTcpFlags(header));
+        addField(item, "Window", String.valueOf(header.getWindowAsInt()));
+        addField(item, "Checksum", hexShort(header.getChecksum()));
+
+        return item;
+    }
+
+    private TreeItem<String> createUdpItem(UdpPacket udp) {
+
+        UdpPacket.UdpHeader header = udp.getHeader();
+        TreeItem<String> item = expandedItem("UDP");
+
+        addField(item, "Source Port", String.valueOf(header.getSrcPort().valueAsInt()));
+        addField(item, "Destination Port", String.valueOf(header.getDstPort().valueAsInt()));
+        addField(item, "Length", header.getLengthAsInt() + " bytes");
+        addField(item, "Checksum", hexShort(header.getChecksum()));
+
+        return item;
+    }
+
+    private TreeItem<String> createIcmpItem(IcmpV4CommonPacket icmp) {
+
+        IcmpV4CommonPacket.IcmpV4CommonHeader header = icmp.getHeader();
+        TreeItem<String> item = expandedItem("ICMP");
+
+        addField(item, "Type", value(header.getType()));
+        addField(item, "Code", value(header.getCode()));
+        addField(item, "Checksum", hexShort(header.getChecksum()));
+
+        return item;
+    }
+
+    private void addPayload(TreeItem<String> parent, Packet payload) {
+
+        if (payload == null) {
+            return;
+        }
+
+        TreeItem<String> payloadItem = expandedItem("Payload");
+        addField(payloadItem, "Length", payload.length() + " bytes");
+        addField(payloadItem, "Class", payload.getClass().getSimpleName());
+        parent.getChildren().add(payloadItem);
+    }
+
+    private TreeItem<String> expandedItem(String text) {
+
+        TreeItem<String> item = new TreeItem<>(text);
+        item.setExpanded(true);
+        return item;
+    }
+
+    private void addField(TreeItem<String> parent, String name, String value) {
+        parent.getChildren().add(new TreeItem<>(name + ": " + value));
+    }
+
+    private String getTcpFlags(TcpPacket.TcpHeader header) {
+
+        StringBuilder flags = new StringBuilder();
+
+        if (header.getSyn()) flags.append("SYN, ");
+        if (header.getAck()) flags.append("ACK, ");
+        if (header.getFin()) flags.append("FIN, ");
+        if (header.getRst()) flags.append("RST, ");
+        if (header.getPsh()) flags.append("PSH, ");
+        if (header.getUrg()) flags.append("URG, ");
+
+        if (flags.length() == 0) {
+            return "None";
+        }
+
+        flags.setLength(flags.length() - 2);
+        return flags.toString();
+    }
+
+    private String hexShort(short value) {
+        return String.format("0x%04X", Short.toUnsignedInt(value));
+    }
+
+    private String value(Object value) {
+
+        if (value == null) {
+            return "-";
+        }
+
+        return value.toString();
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\StatusBarView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+
+public class StatusBarView {
+
+    private final HBox root;
+    private final Label stateLabel;
+    private final Label interfaceLabel;
+    private final Label packetsLabel;
+    private final Label rateLabel;
+    private final Label throughputLabel;
+    private final Label avgSizeLabel;
+
+    public StatusBarView() {
+
+        stateLabel = createMetricLabel("● Ready");
+        stateLabel.setStyle("-fx-text-fill:green; -fx-font-weight:bold;");
+
+        interfaceLabel = createMetricLabel("Interface: —");
+        packetsLabel = createMetricLabel("Packets: 0");
+        rateLabel = createMetricLabel("Rate: 0 pkt/s");
+        throughputLabel = createMetricLabel("Throughput: 0 B/s");
+        avgSizeLabel = createMetricLabel("Avg size: 0 B");
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Label version = new Label("Tracix v1.0");
+        version.setStyle("-fx-text-fill:#888888;");
+
+        root = new HBox(
+                16,
+                stateLabel,
+                interfaceLabel,
+                packetsLabel,
+                rateLabel,
+                throughputLabel,
+                avgSizeLabel,
+                spacer,
+                version
+        );
+        root.setAlignment(Pos.CENTER_LEFT);
+        root.setPadding(new Insets(8, 12, 8, 12));
+        root.setStyle("-fx-background-color:#f0f0f0; -fx-border-color:#d0d0d0; -fx-border-width:1 0 0 0;");
+    }
+
+    public HBox getView() {
+        return root;
+    }
+
+    public void updateCaptureState(String state, String color) {
+        stateLabel.setText("● " + state);
+        stateLabel.setStyle("-fx-text-fill:" + color + "; -fx-font-weight:bold;");
+    }
+
+    public void updateMetrics(
+            String interfaceName,
+            int totalPackets,
+            double packetsPerSecond,
+            double bytesPerSecond,
+            double averagePacketSize
+    ) {
+
+        interfaceLabel.setText("Interface: " + safe(interfaceName));
+        packetsLabel.setText("Packets: " + totalPackets);
+        rateLabel.setText(String.format("Rate: %.1f pkt/s", packetsPerSecond));
+        throughputLabel.setText("Throughput: " + formatBytesPerSecond(bytesPerSecond));
+        avgSizeLabel.setText(String.format("Avg size: %.0f B", averagePacketSize));
+    }
+
+    private Label createMetricLabel(String text) {
+        Label label = new Label(text);
+        label.setStyle("-fx-font-size:12px;");
+        return label;
+    }
+
+    private String formatBytesPerSecond(double bytesPerSecond) {
+
+        if (bytesPerSecond >= 1_048_576) {
+            return String.format("%.2f MB/s", bytesPerSecond / 1_048_576);
+        }
+
+        if (bytesPerSecond >= 1024) {
+            return String.format("%.2f KB/s", bytesPerSecond / 1024);
+        }
+
+        return String.format("%.0f B/s", bytesPerSecond);
+    }
+
+    private String safe(String value) {
+
+        if (value == null || value.isBlank()) {
+            return "—";
+        }
+
+        return value;
+    }
+}
+
+
+
+====================================================================================================
+FILE: src\main\java\com\tracix\ui\ToolbarView.java
+====================================================================================================
+
+package com.tracix.ui;
+
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+
+public class ToolbarView {
+
+    private final HBox toolbar;
+
+    private final Label title;
+    private final Label status;
+
+    public ToolbarView() {
+
+        title = new Label("Tracix");
+        title.setStyle("-fx-font-size:24px; -fx-font-weight:bold;");
+
+        status = new Label("● Ready");
+        status.setStyle("-fx-text-fill:green;");
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        toolbar = new HBox(10);
+
+        toolbar.getChildren().addAll(
+                title,
+                spacer,
+                status
+        );
+
+        toolbar.setAlignment(Pos.CENTER_LEFT);
+        toolbar.setPadding(new Insets(10));
+    }
+
+    public HBox getView() {
+        return toolbar;
+    }
+
+    public Label getStatusLabel() {
+        return status;
+    }
+}
+
