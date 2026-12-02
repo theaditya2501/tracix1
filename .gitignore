@@ -1,5 +1,7 @@
 .gradle
 build/
+logs/
+*.log
 !gradle/wrapper/gradle-wrapper.jar
 !**/src/main/**/build/
 !**/src/test/**/build/
@@ -41,3 +43,9 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### TRACIX Local Artifacts & Captures ###
+*.zip
+*.pcap
+.tracix/
+replay_pid*.log

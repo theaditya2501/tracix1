@@ -20,7 +20,7 @@ public class StatisticsService {
 
     public synchronized void addPacket(CapturedPacket packet) {
 
-        long now = System.currentTimeMillis();
+        long now = packet.getTimestamp() != null ? packet.getTimestamp().toEpochMilli() : System.currentTimeMillis();
 
         totalPackets++;
 
@@ -64,6 +64,30 @@ public class StatisticsService {
 
     public synchronized int getHttpsPackets() {
         return getProtocolCount("HTTPS");
+    }
+
+    public synchronized int getHttpPackets() {
+        return getProtocolCount("HTTP");
+    }
+
+    public synchronized int getTlsPackets() {
+        return getProtocolCount("TLS") + getProtocolCount("HTTPS");
+    }
+
+    public synchronized int getQuicPackets() {
+        return getProtocolCount("QUIC");
+    }
+
+    public synchronized int getDhcpPackets() {
+        return getProtocolCount("DHCP");
+    }
+
+    public synchronized int getMdnsPackets() {
+        return getProtocolCount("mDNS");
+    }
+
+    public synchronized Map<String, Integer> getProtocolCounts() {
+        return new HashMap<>(protocolCounts);
     }
 
     public synchronized double getPacketsPerSecond() {

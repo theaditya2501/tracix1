@@ -1,5 +1,6 @@
 plugins {
     id 'application'
+    id 'jacoco'
     id 'org.openjfx.javafxplugin' version '0.1.0'
 }
 
@@ -16,8 +17,46 @@ dependencies {
     implementation 'org.pcap4j:pcap4j-packetfactory-static:2.0.0-alpha.6'
 
     implementation 'ch.qos.logback:logback-classic:1.5.18'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.2'
 
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.0'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.0'
 }
+
+test {
+    useJUnitPlatform()
+    jvmArgs = ['-Xmx256m', '-XX:+UseParallelGC']
+    systemProperty 'prism.order', 'sw'
+    finalizedBy jacocoTestReport
+}
+
+jacoco {
+    toolVersion = '0.8.13'
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+        html.required = true
+        csv.required = false
+    }
+}
+
+jacocoTestCoverageVerification {
+    dependsOn test
+    violationRules {
+        rule {
+            limit {
+                counter = 'LINE'
+                value = 'COVEREDRATIO'
+                minimum = 0.25
+            }
+        }
+    }
+}
+
+check.dependsOn jacocoTestCoverageVerification
 
 java {
     toolchain {
@@ -32,4 +71,82 @@ javafx {
 
 application {
     mainClass = 'com.tracix.Main'
+    applicationDefaultJvmArgs = [
+        '-Xms64m',
+        '-Xmx512m',
+        '-XX:MaxMetaspaceSize=192m'
+    ]
+}
+
+run {
+    jvmArgs = [
+        '-Xms64m',
+        '-Xmx512m',
+        '-XX:MaxMetaspaceSize=192m'
+    ]
+}
+
+def packagingOsName = System.getProperty('os.name', '').toLowerCase(Locale.ROOT)
+def packagingIsWindows = packagingOsName.contains('win')
+def packagingIsMac = packagingOsName.contains('mac')
+def packagingIsLinux = packagingOsName.contains('linux')
+def jpackageName = packagingIsWindows ? 'jpackage.exe' : 'jpackage'
+def java21Launcher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+}
+def jpackageExecutable = java21Launcher.map { launcher ->
+    new File(launcher.metadata.installationPath.asFile, "bin/${jpackageName}").absolutePath
+}
+def distributionLib = layout.buildDirectory.dir("install/${project.name}/lib")
+def mainJarName = "${project.name}-${project.version}.jar"
+
+tasks.register('jpackageImage', Exec) {
+    group = 'distribution'
+    description = 'Builds a self-contained native application image with jpackage.'
+    dependsOn installDist
+    doFirst {
+        File destination = layout.buildDirectory.dir('jpackage/image').get().asFile
+        delete(destination)
+        destination.mkdirs()
+        commandLine jpackageExecutable.get(),
+                '--type', 'app-image',
+                '--name', 'Tracix',
+                '--app-version', project.version.toString(),
+                '--vendor', 'TRACIX Security',
+                '--description', 'Network Security and Intelligence Platform',
+                '--input', distributionLib.get().asFile.absolutePath,
+                '--main-jar', mainJarName,
+                '--main-class', application.mainClass.get(),
+                '--dest', destination.absolutePath,
+                '--java-options', '-Xms64m',
+                '--java-options', '-Xmx512m',
+                '--java-options', '-XX:MaxMetaspaceSize=192m'
+    }
+}
+
+tasks.register('jpackageInstaller', Exec) {
+    group = 'distribution'
+    description = 'Builds the native installer for the current operating system (MSI, DEB, or PKG).'
+    dependsOn installDist
+    doFirst {
+        File destination = layout.buildDirectory.dir('jpackage/installer').get().asFile
+        delete(destination)
+        destination.mkdirs()
+        String installerType = packagingIsWindows ? 'msi' : (packagingIsMac ? 'pkg' : 'deb')
+        List<String> arguments = [
+                jpackageExecutable.get(), '--type', installerType,
+                '--name', 'Tracix', '--app-version', project.version.toString(),
+                '--vendor', 'TRACIX Security',
+                '--description', 'Network Security and Intelligence Platform',
+                '--input', distributionLib.get().asFile.absolutePath,
+                '--main-jar', mainJarName,
+                '--main-class', application.mainClass.get(),
+                '--dest', destination.absolutePath,
+                '--java-options', '-Xms64m', '--java-options', '-Xmx512m',
+                '--java-options', '-XX:MaxMetaspaceSize=192m'
+        ]
+        if (packagingIsWindows) arguments.addAll(['--win-dir-chooser', '--win-menu', '--win-shortcut'])
+        if (packagingIsLinux) arguments.addAll(['--linux-shortcut', '--linux-menu-group', 'Network'])
+        commandLine arguments
+    }
 }

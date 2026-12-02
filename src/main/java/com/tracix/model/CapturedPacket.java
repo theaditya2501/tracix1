@@ -17,6 +17,9 @@ public class CapturedPacket {
     // Store the complete captured packet
     private Packet rawPacket;
 
+    // Timestamp of capture
+    private final java.time.Instant timestamp;
+
     public CapturedPacket(
             int number,
             String time,
@@ -29,6 +32,22 @@ public class CapturedPacket {
             int length,
             Packet rawPacket
     ) {
+        this(number, time, source, sourcePort, destination, destinationPort, protocol, info, length, rawPacket, java.time.Instant.now());
+    }
+
+    public CapturedPacket(
+            int number,
+            String time,
+            String source,
+            String sourcePort,
+            String destination,
+            String destinationPort,
+            String protocol,
+            String info,
+            int length,
+            Packet rawPacket,
+            java.time.Instant timestamp
+    ) {
         this.number = number;
         this.time = time;
         this.source = source;
@@ -39,6 +58,11 @@ public class CapturedPacket {
         this.info = info;
         this.length = length;
         this.rawPacket = rawPacket;
+        this.timestamp = timestamp != null ? timestamp : java.time.Instant.now();
+    }
+
+    public java.time.Instant getTimestamp() {
+        return timestamp;
     }
 
     public int getNumber() {

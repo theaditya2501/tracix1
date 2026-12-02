@@ -2,107 +2,295 @@ package com.tracix.service;
 
 import org.pcap4j.core.PcapHandle;
 import org.pcap4j.core.PcapNetworkInterface;
+import org.pcap4j.core.PcapStat;
 import org.pcap4j.core.Pcaps;
 import org.pcap4j.packet.Packet;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 
 public class CaptureService {
+    private static final Logger logger = LoggerFactory.getLogger(CaptureService.class);
+    // Give Npcap/libpcap room to absorb short bursts while the lossless
+    // application queue applies backpressure to the capture thread.
+    private static final int NATIVE_CAPTURE_BUFFER_BYTES = 16 * 1024 * 1024;
 
     private volatile boolean capturing = false;
     private volatile boolean paused = false;
+    private final java.util.concurrent.atomic.AtomicBoolean handleClosed = new java.util.concurrent.atomic.AtomicBoolean(true);
+    private final java.util.concurrent.atomic.AtomicLong nativeDroppedPackets = new java.util.concurrent.atomic.AtomicLong(0);
+    private final java.util.concurrent.atomic.AtomicLong pausedDiscarded = new java.util.concurrent.atomic.AtomicLong(0);
     private PcapHandle handle;
     private Thread captureThread;
+    private CaptureMode captureMode = CaptureMode.STANDARD; // Item 8
 
-    public synchronized boolean startCapture(String selectedInterface,
-                                             PacketListener listener) {
+    public synchronized void setCaptureMode(CaptureMode mode) {
+        if (mode != null && !capturing) {
+            this.captureMode = mode;
+            logger.info("Capture mode configured to: {}", mode);
+        }
+    }
 
-        if (capturing) {
-            System.out.println("Capture is already running.");
+    public CaptureMode getCaptureMode() {
+        return captureMode;
+    }
+
+    public synchronized boolean startCapture(com.tracix.model.InterfaceInfo selectedInterface, PacketListener listener) {
+        return startCapture(selectedInterface, listener, null);
+    }
+
+    public synchronized boolean startCapture(com.tracix.model.InterfaceInfo selectedInterface, PacketListener listener, java.util.function.Consumer<String> onError) {
+        if (selectedInterface == null) {
+            String msg = "No network interface was specified.";
+            logger.error("Capture Error: {}", msg);
+            if (onError != null) onError.accept(msg);
             return false;
+        }
+        return startCaptureInternal(selectedInterface, null, listener, onError);
+    }
+
+    public synchronized boolean startCapture(String selectedInterface, PacketListener listener) {
+        return startCapture(selectedInterface, listener, null);
+    }
+
+    public synchronized boolean startCapture(String selectedInterface, PacketListener listener, java.util.function.Consumer<String> onError) {
+        if (selectedInterface == null || selectedInterface.isBlank()) {
+            String msg = "No network interface was specified.";
+            logger.error("Capture Error: {}", msg);
+            if (onError != null) onError.accept(msg);
+            return false;
+        }
+        return startCaptureInternal(null, selectedInterface, listener, onError);
+    }
+
+    private synchronized boolean startCaptureInternal(
+            com.tracix.model.InterfaceInfo interfaceInfo,
+            String interfaceIdentifier,
+            PacketListener listener,
+            java.util.function.Consumer<String> onError
+    ) {
+        if (capturing) {
+            logger.warn("Capture start requested while capture is already active.");
+            return false;
+        }
+
+        if (captureThread != null && captureThread.isAlive()) {
+            try {
+                captureThread.join(1500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         capturing = true;
         paused = false;
+        nativeDroppedPackets.set(0);
+        pausedDiscarded.set(0);
+        handleClosed.set(false);
 
         captureThread = new Thread(() -> {
-
             try {
-
-                List<PcapNetworkInterface> devices = Pcaps.findAllDevs();
-
-                PcapNetworkInterface selectedDevice = null;
-
-                for (PcapNetworkInterface device : devices) {
-
-                    String name = device.getDescription();
-
-                    if (name == null || name.isBlank()) {
-                        name = device.getName();
-                    }
-
-                    if (name.equals(selectedInterface)) {
-                        selectedDevice = device;
-                        break;
-                    }
-                }
-
-                if (selectedDevice == null) {
-                    System.out.println("Interface not found.");
+                if (!NetworkService.isPcapAvailable()) {
+                    String msg = "Network interface unavailable: Npcap packet capture driver is not installed on this system. Live capture requires Npcap (https://npcap.com).";
+                    logger.error("Capture Error: {}", msg);
                     capturing = false;
+                    if (onError != null) onError.accept(msg);
                     return;
                 }
 
-                handle = selectedDevice.openLive(
-                        65536,
-                        PcapNetworkInterface.PromiscuousMode.NONPROMISCUOUS,
-                        50
-                );
+                List<PcapNetworkInterface> devices = Pcaps.findAllDevs();
+                PcapNetworkInterface selectedDevice = null;
 
-                System.out.println("Capture Started: " + selectedInterface);
-
-                while (capturing) {
-
-                    Packet packet = handle.getNextPacket();
-
-                    if (packet != null && !paused) {
-                        listener.onPacketCaptured(packet);
+                if (devices != null) {
+                    if (interfaceInfo != null) {
+                        // 1. Match by stable InterfaceInfo
+                        // Priority A: Exact Pcap name (\Device\NPF_{GUID})
+                        for (PcapNetworkInterface dev : devices) {
+                            if (dev.getName().equalsIgnoreCase(interfaceInfo.getPcapName())) {
+                                selectedDevice = dev;
+                                break;
+                            }
+                        }
+                        // Priority B: matchesDevice (MAC, description, IP)
+                        if (selectedDevice == null) {
+                            for (PcapNetworkInterface dev : devices) {
+                                if (interfaceInfo.matchesDevice(dev)) {
+                                selectedDevice = dev;
+                                break;
+                            }
+                        }
                     }
-
                 }
 
-            } catch (Exception e) {
-                e.printStackTrace();
-            } finally {
-                closeHandle();
-                capturing = false;
-                captureThread = null;
+                if (selectedDevice == null && interfaceIdentifier != null) {
+                    // 2. Match by String identifier (pcap name, exact description, or category keyword)
+                    String target = interfaceIdentifier.trim();
+                    for (PcapNetworkInterface dev : devices) {
+                        if (dev.getName().equalsIgnoreCase(target)) {
+                            selectedDevice = dev;
+                            break;
+                        }
+                        String desc = dev.getDescription();
+                        if (desc != null && desc.equalsIgnoreCase(target)) {
+                            selectedDevice = dev;
+                            break;
+                        }
+                    }
+
+                    // Substring or category fallback (e.g. "Wi-Fi" matching "Intel Wi-Fi 6E...")
+                    if (selectedDevice == null) {
+                        String targetLower = target.toLowerCase(java.util.Locale.ROOT);
+                        for (PcapNetworkInterface dev : devices) {
+                            String desc = dev.getDescription();
+                            if (desc != null) {
+                                String descLower = desc.toLowerCase(java.util.Locale.ROOT);
+                                if (targetLower.contains("wi-fi") || targetLower.contains("wireless") || targetLower.contains("wlan")) {
+                                    if (descLower.contains("wi-fi") || descLower.contains("wireless") || descLower.contains("802.11") || descLower.contains("wlan")) {
+                                        selectedDevice = dev;
+                                        break;
+                                    }
+                                } else if (targetLower.contains("ethernet") || targetLower.contains("eth") || targetLower.contains("lan")) {
+                                    if (descLower.contains("ethernet") || descLower.contains("gbe") || descLower.contains("gigabit") || descLower.contains("realtek")) {
+                                        selectedDevice = dev;
+                                        break;
+                                    }
+                                } else if (descLower.contains(targetLower)) {
+                                    selectedDevice = dev;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-        });
+            if (selectedDevice == null) {
+                String ifaceDesc = interfaceInfo != null ? interfaceInfo.getDisplayName() : interfaceIdentifier;
+                String msg = "Network interface unavailable: The selected network adapter is no longer available or was disconnected.";
+                logger.error("Capture Error: Adapter '{}' not found in Npcap device list.", ifaceDesc);
+                capturing = false;
+                if (onError != null) onError.accept(msg);
+                return;
+            }
+
+            PcapHandle h = new PcapHandle.Builder(selectedDevice.getName())
+                    .snaplen(65_536)
+                    .promiscuousMode(captureMode.getPcapMode())
+                    .timeoutMillis(50)
+                    .bufferSize(NATIVE_CAPTURE_BUFFER_BYTES)
+                    .build();
+            synchronized (this) {
+                if (!capturing) {
+                    try {
+                        if (h.isOpen()) h.close();
+                    } catch (Exception ignored) {}
+                    return;
+                }
+                this.handle = h;
+            }
+
+            String devDesc = selectedDevice.getDescription() != null ? selectedDevice.getDescription() : selectedDevice.getName();
+            logger.info("Capture started on '{}' [{}] in Mode: {}", devDesc, selectedDevice.getName(), captureMode);
+
+            while (capturing && handle != null && handle.isOpen()) {
+                Packet packet;
+                try {
+                    packet = handle.getNextPacket();
+                } catch (Exception e) {
+                    if (!capturing) break; // Clean shutdown
+                    logger.debug("Packet read exception during capture: {}", e.getMessage());
+                    break;
+                }
+
+                if (packet != null && paused && capturing) {
+                    pausedDiscarded.incrementAndGet();
+                } else if (packet != null && capturing) {
+                    java.time.Instant timestamp = packet instanceof org.pcap4j.core.PcapPacket captured
+                            ? captured.getTimestamp() : java.time.Instant.now();
+                    listener.onPacketCaptured(packet, timestamp);
+                }
+            }
+
+        } catch (Throwable e) {
+            if (capturing) {
+                String rawMsg = e.getMessage() != null && !e.getMessage().isBlank()
+                        ? e.getMessage()
+                        : e.getClass().getSimpleName();
+                String userMsg;
+                String lower = rawMsg.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("permission") || lower.contains("access")) {
+                    userMsg = "Permission denied opening network interface. Elevated Administrator privileges may be required to access Npcap.";
+                } else if (lower.contains("pcap") || lower.contains("wpcap") || e instanceof LinkageError) {
+                    userMsg = "Network interface unavailable: Packet capture driver error (wpcap). Verify Npcap is installed with WinPcap compatibility.";
+                } else {
+                    userMsg = "Unable to start capture: " + rawMsg;
+                }
+                logger.error("Unexpected error in packet capture loop: {}", rawMsg, e);
+                if (onError != null) onError.accept(userMsg);
+            }
+        } finally {
+            closeHandle();
+            if (Thread.currentThread() == captureThread) {
+                capturing = false;
+            }
+            logger.info("Capture loop terminated cleanly.");
+        }
+
+    }, "tracix-packet-capture");
 
         captureThread.setDaemon(true);
         captureThread.start();
-
         return true;
     }
 
-    public synchronized void stopCapture() {
+    // Item 9: Robust capture shutdown preventing native handle blocking
+    public void stopCapture() {
+        Thread threadToJoin;
+        synchronized (this) {
+            if (!capturing && handleClosed.get()) {
+                return;
+            }
+            logger.info("Stopping capture requested...");
+            capturing = false;
+            paused = false;
 
-        capturing = false;
-        paused = false;
+            PcapHandle h = this.handle;
+            if (h != null) {
+                try {
+                    if (h.isOpen()) {
+                        h.breakLoop();
+                    }
+                } catch (Exception e) {
+                    logger.debug("Exception on handle.breakLoop(): {}", e.getMessage());
+                }
+            }
 
-        if (captureThread != null) {
-            captureThread.interrupt();
+            threadToJoin = this.captureThread;
+            this.captureThread = null;
         }
+
+        if (threadToJoin != null && threadToJoin != Thread.currentThread()) {
+            threadToJoin.interrupt();
+            try {
+                threadToJoin.join(1500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        closeHandle();
+
+        logger.info("Capture successfully stopped.");
     }
 
     public void pauseCapture() {
         paused = true;
+        logger.debug("Capture paused.");
     }
 
     public void resumeCapture() {
         paused = false;
+        logger.debug("Capture resumed.");
     }
 
     public boolean isCapturing() {
@@ -113,12 +301,61 @@ public class CaptureService {
         return paused;
     }
 
-    private void closeHandle() {
+    /**
+     * Packets read from the interface while paused. Pause intentionally discards
+     * them (they are neither archived nor analysed); this makes the gap visible.
+     */
+    public long getPausedDiscardCount() {
+        return pausedDiscarded.get();
+    }
 
-        if (handle != null && handle.isOpen()) {
-            handle.close();
+    public void resetPausedDiscardCount() {
+        pausedDiscarded.set(0);
+    }
+
+    /** Returns packet loss reported by the native capture driver/interface. */
+    public long getDroppedPacketCount() {
+        PcapHandle currentHandle;
+        synchronized (this) {
+            currentHandle = handle;
         }
+        if (currentHandle != null && currentHandle.isOpen()) {
+            try {
+                PcapStat stats = currentHandle.getStats();
+                long dropped = Math.max(0, stats.getNumPacketsDropped())
+                        + Math.max(0, stats.getNumPacketsDroppedByIf());
+                nativeDroppedPackets.accumulateAndGet(dropped, Math::max);
+            } catch (Exception error) {
+                logger.debug("Capture drop statistics unavailable: {}", error.getMessage());
+            }
+        }
+        return nativeDroppedPackets.get();
+    }
 
-        handle = null;
+    private void closeHandle() {
+        if (handleClosed.compareAndSet(false, true)) {
+            PcapHandle h;
+            synchronized (this) {
+                h = this.handle;
+                this.handle = null;
+            }
+            if (h != null) {
+                try {
+                    if (h.isOpen()) {
+                        try {
+                            PcapStat stats = h.getStats();
+                            long dropped = Math.max(0, stats.getNumPacketsDropped())
+                                    + Math.max(0, stats.getNumPacketsDroppedByIf());
+                            nativeDroppedPackets.accumulateAndGet(dropped, Math::max);
+                        } catch (Exception error) {
+                            logger.debug("Final capture drop statistics unavailable: {}", error.getMessage());
+                        }
+                        h.close();
+                    }
+                } catch (Exception e) {
+                    logger.debug("Error closing PcapHandle: {}", e.getMessage());
+                }
+            }
+        }
     }
 }

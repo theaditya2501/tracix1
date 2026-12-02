@@ -19,55 +19,49 @@ public class PacketTreeView {
     private final PacketInspectionService inspectionService = new PacketInspectionService();
 
     public PacketTreeView() {
-
         Label heading = new Label("Packet Tree");
-        heading.setStyle("-fx-font-size:18px; -fx-font-weight:bold;");
+        heading.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #FFFFFF; -fx-padding: 5 0;");
 
         treeView = new TreeView<>();
         treeView.setShowRoot(true);
+        treeView.setStyle("-fx-background-color: #111827; -fx-border-color: #243244; -fx-border-radius: 8; -fx-text-fill: #FFFFFF;");
 
-        root = new VBox(10, heading, treeView);
+        root = new VBox(5, heading, treeView);
         root.setPadding(new Insets(10));
-        root.setPrefWidth(420);
-        root.setMinWidth(360);
+        root.setStyle("-fx-background-color: #0B1220;");
 
         clear();
     }
 
     public void showPacket(CapturedPacket capturedPacket) {
-
         if (capturedPacket == null) {
             clear();
             return;
         }
 
-        // Let the engine do the heavy lifting
         InspectionResult result = inspectionService.inspect(capturedPacket);
 
-        // Create the Root Node (Frame)
-        TreeItem<String> rootItem = new TreeItem<>(
-                "Frame " + capturedPacket.getNumber() + " - " + capturedPacket.getLength() + " bytes"
-        );
+        TreeItem<String> rootItem = new TreeItem<>("Frame " + capturedPacket.getNumber() + " (" + capturedPacket.getLength() + " bytes)");
         rootItem.setExpanded(true);
 
-        // Loop through the layers (Ethernet, IPv4, TCP, etc.) and build the tree
         for (Map.Entry<String, Map<String, String>> layer : result.getLayers().entrySet()) {
-
             String layerName = layer.getKey();
             Map<String, String> fields = layer.getValue();
 
-            // Skip the "Frame" layer because we already used its data for the rootItem
             if ("Frame".equals(layerName)) {
                 continue;
             }
 
             if (fields != null && !fields.isEmpty()) {
-                TreeItem<String> layerItem = new TreeItem<>(layerName);
+                TreeItem<String> layerItem = new TreeItem<>("▼ " + layerName);
                 layerItem.setExpanded(true);
 
-                // Add fields as children of this layer
                 for (Map.Entry<String, String> field : fields.entrySet()) {
-                    layerItem.getChildren().add(new TreeItem<>(field.getKey() + ": " + field.getValue()));
+                    String val = field.getValue();
+                    if (val == null || val.trim().isEmpty() || val.trim().equalsIgnoreCase("null")) {
+                        val = "Not available";
+                    }
+                    layerItem.getChildren().add(new TreeItem<>(field.getKey() + ": " + val));
                 }
 
                 rootItem.getChildren().add(layerItem);
@@ -83,7 +77,5 @@ public class PacketTreeView {
         treeView.setRoot(emptyRoot);
     }
 
-    public Parent getView() {
-        return root;
-    }
+    public Parent getView() { return root; }
 }

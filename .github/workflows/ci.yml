@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Linux UI-test prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Test, coverage, and application image (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ./gradlew clean check jacocoTestReport jpackageImage --no-daemon
+      - name: Test, coverage, and application image (macOS)
+        if: runner.os == 'macOS'
+        run: ./gradlew clean check jacocoTestReport jpackageImage --no-daemon
+      - name: Test, coverage, and application image (Windows)
+        if: runner.os == 'Windows'
+        run: .\gradlew.bat clean check jacocoTestReport jpackageImage --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tracix-${{ runner.os }}
+          path: |
+            build/jpackage/image/**
+            build/reports/tests/test/**
+            build/reports/jacoco/test/**
+          if-no-files-found: warn
+
