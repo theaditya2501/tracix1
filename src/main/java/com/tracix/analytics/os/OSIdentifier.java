@@ -32,12 +32,17 @@ public class OSIdentifier {
     private static final Set<String> FAILED_DNS_IPS = ConcurrentHashMap.newKeySet();
     // Item 7: Track in-progress lookups to prevent thread-pool saturation
     private static final Set<String> LOOKUP_IN_PROGRESS = ConcurrentHashMap.newKeySet();
+    private static final int MAX_UPNP_DESCRIPTIONS_SEEN = 1024;
     private static final Set<String> UPNP_DESCRIPTIONS_SEEN = ConcurrentHashMap.newKeySet();
-    private static final ExecutorService DEVICE_DESCRIPTION_POOL = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "tracix-upnp-description");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService DEVICE_DESCRIPTION_POOL = new java.util.concurrent.ThreadPoolExecutor(
+            2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(64),
+            r -> {
+                Thread t = new Thread(r, "tracix-upnp-description");
+                t.setDaemon(true);
+                return t;
+            },
+            new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
 
     public void processPacket(CapturedPacket packet, HostStat host) {
         if (packet == null || host == null) return;
@@ -720,16 +725,54 @@ public class OSIdentifier {
         return matcher.find() ? matcher.group(1).trim() : null;
     }
 
+    static boolean isSafeUpnpLocation(String location, String senderIp) {
+        if (location == null || location.isBlank() || senderIp == null || senderIp.isBlank()) return false;
+        try {
+            URI uri = URI.create(location.trim());
+            if (!"http".equalsIgnoreCase(uri.getScheme())) return false;
+            String host = uri.getHost();
+            if (host == null || host.isBlank()) return false;
+            // Strip IPv6 brackets if present
+            String normalizedHost = (host.startsWith("[") && host.endsWith("]"))
+                    ? host.substring(1, host.length() - 1) : host;
+            // Must be an IP literal matching the sender's IP (no hostnames / DNS lookup / rebinding)
+            if (!isIpLiteral(normalizedHost)) return false;
+            InetAddress addr = InetAddress.getByName(normalizedHost);
+            if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isMulticastAddress() || addr.isAnyLocalAddress()) {
+                return false;
+            }
+            if (!com.tracix.utils.NetworkUtils.isLocalIp(addr.getHostAddress())) return false;
+            return addr.getHostAddress().equalsIgnoreCase(InetAddress.getByName(senderIp).getHostAddress());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isIpLiteral(String host) {
+        if (host.indexOf(':') >= 0) return true; // IPv6 literal (brackets already stripped)
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) return false;
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 3) return false;
+            for (int i = 0; i < p.length(); i++) {
+                if (!Character.isDigit(p.charAt(i))) return false;
+            }
+            int v = Integer.parseInt(p);
+            if (v < 0 || v > 255) return false;
+        }
+        return true;
+    }
+
     private static void fetchUpnpDescription(String location, HostStat host) {
-        if (location == null || !UPNP_DESCRIPTIONS_SEEN.add(location)) return;
+        if (!com.tracix.ai.ConfigLoader.isActiveDiscoveryEnabled()) return;
+        if (location == null || host == null) return;
+        if (!isSafeUpnpLocation(location, host.getIp())) return;
+        if (UPNP_DESCRIPTIONS_SEEN.size() >= MAX_UPNP_DESCRIPTIONS_SEEN) return;
+        if (!UPNP_DESCRIPTIONS_SEEN.add(location)) return;
         DEVICE_DESCRIPTION_POOL.submit(() -> {
             HttpURLConnection connection = null;
             try {
-                URI uri = URI.create(location);
-                if (!"http".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) return;
-                String resolvedAddress = InetAddress.getByName(uri.getHost()).getHostAddress();
-                if (!com.tracix.utils.NetworkUtils.isLocalIp(resolvedAddress)) return;
-
+                URI uri = URI.create(location.trim());
                 connection = (HttpURLConnection) uri.toURL().openConnection();
                 connection.setConnectTimeout(1500);
                 connection.setReadTimeout(2000);

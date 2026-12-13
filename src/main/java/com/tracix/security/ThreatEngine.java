@@ -27,8 +27,11 @@ public class ThreatEngine {
     public void addThreat(Threat threat) {
         if (threat == null || threat.getSourceIp() == null) return;
 
-        // Strict whitelist suppression
-        if (isWhitelisted(threat.getSourceIp())) {
+        // Strict whitelist suppression (ARP_SPOOF and MITM ignore the IP whitelist
+        // because their source IP is the impersonated host, typically the gateway)
+        if (threat.getType() != ThreatType.ARP_SPOOF
+                && threat.getType() != ThreatType.MITM
+                && isWhitelisted(threat.getSourceIp())) {
             if (logger.isDebugEnabled()) {
                 logger.debug("Suppressed threat from whitelisted IP: {}", threat.getSourceIp());
             }
@@ -51,22 +54,41 @@ public class ThreatEngine {
 
         activeThreats.add(threat);
 
-        // Keep memory bounded at MAX_ACTIVE_THREATS, prioritizing eviction of resolved threats first
+        // Keep memory bounded at MAX_ACTIVE_THREATS: evict resolved threats first,
+        // then the oldest of the least severe threats so critical alerts survive.
         while (activeThreats.size() > MAX_ACTIVE_THREATS) {
-            boolean removedResolved = false;
+            int victimIndex = -1;
             for (int i = 0; i < activeThreats.size(); i++) {
                 if (activeThreats.get(i).isResolved()) {
-                    activeThreats.remove(i);
-                    removedResolved = true;
+                    victimIndex = i;
                     break;
                 }
             }
-            if (!removedResolved) {
-                activeThreats.remove(0);
+            if (victimIndex == -1) {
+                int lowestRank = Integer.MAX_VALUE;
+                for (int i = 0; i < activeThreats.size(); i++) {
+                    int rank = severityRank(activeThreats.get(i).getLevel());
+                    if (rank < lowestRank) {
+                        lowestRank = rank;
+                        victimIndex = i;
+                    }
+                }
             }
+            activeThreats.remove(victimIndex >= 0 ? victimIndex : 0);
         }
 
         logger.warn("THREAT DETECTED: {}", threat);
+    }
+
+    private static int severityRank(ThreatLevel level) {
+        if (level == null) return 0;
+        return switch (level) {
+            case INFO -> 0;
+            case LOW -> 1;
+            case MEDIUM -> 2;
+            case HIGH -> 3;
+            case CRITICAL -> 4;
+        };
     }
 
     public void setThreatStatus(Threat threat, ThreatStatus status) {

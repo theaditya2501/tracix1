@@ -18,12 +18,22 @@ public class DnsSpoofDetector implements RuleEngine {
 
     // Track historical resolutions for domain -> list of observed IPs
     private final Map<String, Set<String>> domainResolutionHistory = new ConcurrentHashMap<>();
+    private final Map<String, PendingDnsQuery> pendingQueries = Collections.synchronizedMap(
+            new LinkedHashMap<>(128, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, PendingDnsQuery> eldest) {
+                    return size() > 1024;
+                }
+            });
+    private volatile long latestPacketTime = 0L;
 
-    // Known public domains often targeted or tested
+    // Known public domains often targeted or tested (exact or suffix match)
     private static final List<String> SENSITIVE_DOMAINS = List.of(
             "google.com", "accounts.google.com", "microsoft.com", "login.microsoftonline.com",
-            "apple.com", "icloud.com", "amazon.com", "github.com", "bank", "paypal.com"
+            "apple.com", "icloud.com", "amazon.com", "github.com", "paypal.com"
     );
+
+    private record PendingDnsQuery(String domain, long timestampMillis) {}
 
     public DnsSpoofDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -37,18 +47,22 @@ public class DnsSpoofDetector implements RuleEngine {
         if (udp == null || udp.getPayload() == null || udp.getHeader() == null) return;
 
         int srcPort = udp.getHeader().getSrcPort().valueAsInt();
-        if (srcPort != 53) return; // Must be DNS response
+        int dstPort = udp.getHeader().getDstPort().valueAsInt();
+        if (srcPort != 53 && dstPort != 53) return;
 
         byte[] payload = udp.getPayload().getRawData();
         if (payload.length < 12) return;
 
+        long pktTime = packet.getTimestamp() != null ? packet.getTimestamp().toEpochMilli() : System.currentTimeMillis();
+        if (pktTime > latestPacketTime) latestPacketTime = pktTime;
+
         try {
+            int txId = ((payload[0] & 0xFF) << 8) | (payload[1] & 0xFF);
             boolean isResponse = (payload[2] & 0x80) != 0;
-            if (!isResponse) return;
 
             int questionCount = ((payload[4] & 0xFF) << 8) | (payload[5] & 0xFF);
             int answerCount = ((payload[6] & 0xFF) << 8) | (payload[7] & 0xFF);
-            if (questionCount == 0 || answerCount == 0) return;
+            if (questionCount == 0) return;
 
             int ptr = 12;
 
@@ -66,6 +80,28 @@ public class DnsSpoofDetector implements RuleEngine {
             }
             String domain = domainBuilder.toString().toLowerCase(Locale.ROOT);
             if (domain.endsWith(".")) domain = domain.substring(0, domain.length() - 1);
+
+            if (!isResponse && dstPort == 53) {
+                pendingQueries.put(packet.getSource() + ":" + txId, new PendingDnsQuery(domain, pktTime));
+                return;
+            }
+
+            if (!isResponse || srcPort != 53 || answerCount == 0) return;
+
+            PendingDnsQuery matchingQuery = pendingQueries.remove(packet.getDestination() + ":" + txId);
+            if (matchingQuery != null && (latestPacketTime - matchingQuery.timestampMillis()) <= 30_000
+                    && !matchingQuery.domain().equalsIgnoreCase(domain)) {
+                threatEngine.addThreat(new Threat(
+                        ThreatType.DNS_SPOOF,
+                        ThreatLevel.HIGH,
+                        packet.getSource(),
+                        String.format("DNS Transaction ID mismatch from %s: query was for %s but response answered %s (TxID 0x%04x).",
+                                packet.getSource(), matchingQuery.domain(), domain, txId),
+                        "Inspect LAN for spoofed DNS responses or active MitM interception.",
+                        "DNS_TXID_MISMATCH:" + domain + ":" + packet.getSource(),
+                        packet
+                ));
+            }
 
             // Skip remainder of question section (Type: 2 bytes, Class: 2 bytes)
             ptr += 4;
@@ -122,7 +158,8 @@ public class DnsSpoofDetector implements RuleEngine {
         boolean isPrivateServer = isPrivateIp(dnsServerIp);
         boolean isGatewayServer = isLikelyGatewayOrDnsServer(dnsServerIp);
 
-        boolean isTargetDomain = SENSITIVE_DOMAINS.stream().anyMatch(domain::contains);
+        boolean isTargetDomain = SENSITIVE_DOMAINS.stream()
+                .anyMatch(d -> domain.equals(d) || domain.endsWith("." + d));
 
         // Record history with capacity bounds
         if (domainResolutionHistory.size() >= 500 && !domainResolutionHistory.containsKey(domain)) {
@@ -135,6 +172,24 @@ public class DnsSpoofDetector implements RuleEngine {
             }
         }
         Set<String> history = domainResolutionHistory.computeIfAbsent(domain, k -> ConcurrentHashMap.newKeySet());
+        if (!isPrivateResolved && !history.isEmpty() && !history.contains(resolvedIp)) {
+            String newPrefix = slash16Prefix(resolvedIp);
+            boolean matchesUsualRange = newPrefix != null && history.stream()
+                    .map(DnsSpoofDetector::slash16Prefix)
+                    .anyMatch(newPrefix::equals);
+            if (!matchesUsualRange && isTargetDomain && !isGatewayServer) {
+                threatEngine.addThreat(new Threat(
+                        ThreatType.DNS_SPOOF,
+                        ThreatLevel.HIGH,
+                        dnsServerIp,
+                        String.format("DNS Resolution Range Shift for %s: %s resolved to %s outside previously observed range (%s).",
+                                domain, dnsServerIp, resolvedIp, String.join(", ", history)),
+                        "Verify DNS resolver integrity and check for BGP/DNS hijacking.",
+                        "DNS_RANGE_SHIFT:" + domain + ":" + dnsServerIp,
+                        packet
+                ));
+            }
+        }
         if (history.size() < 5) {
             history.add(resolvedIp);
         }
@@ -189,7 +244,17 @@ public class DnsSpoofDetector implements RuleEngine {
                 || ip.equals("1.1.1.1") || ip.equals("8.8.8.8") || ip.equals("8.8.4.4") || ip.equals("9.9.9.9");
     }
 
+    private static String slash16Prefix(String ip) {
+        if (ip == null) return null;
+        int first = ip.indexOf('.');
+        if (first < 0) return null;
+        int second = ip.indexOf('.', first + 1);
+        return second > 0 ? ip.substring(0, second) : null;
+    }
+
     public void clear() {
         domainResolutionHistory.clear();
+        pendingQueries.clear();
+        latestPacketTime = 0L;
     }
 }

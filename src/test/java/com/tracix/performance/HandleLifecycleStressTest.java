@@ -13,6 +13,7 @@ import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,12 +30,26 @@ public class HandleLifecycleStressTest {
     private ListAppender<ILoggingEvent> listAppender;
     private Logger pcapLogger;
 
+    private static boolean fxAvailable = false;
+
+    private static boolean hasDisplay() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        if (os.contains("win") || os.contains("mac")) return true;
+        String display = System.getenv("DISPLAY");
+        String wayland = System.getenv("WAYLAND_DISPLAY");
+        return (display != null && !display.isBlank()) || (wayland != null && !wayland.isBlank());
+    }
+
     @BeforeAll
     static void initJavaFX() {
+        if (!hasDisplay()) return;
         try {
             Platform.startup(() -> {});
-        } catch (IllegalStateException ignored) {
-            // Already initialized
+            fxAvailable = true;
+        } catch (IllegalStateException alreadyStarted) {
+            fxAvailable = true;
+        } catch (Throwable ignored) {
+            fxAvailable = false;
         }
     }
 
@@ -66,6 +81,7 @@ public class HandleLifecycleStressTest {
     @Test
     @DisplayName("TrafficMonitor lifecycle stress test (10 rapid start/stop cycles)")
     void testTrafficMonitorRapidStartStop() throws InterruptedException {
+        Assumptions.assumeTrue(fxAvailable, "Skipping JavaFX monitor test without display");
         NetworkService netService = new NetworkService();
         List<InterfaceInfo> ifaces = netService.getNetworkInterfaces();
         ObservableList<InterfaceInfo> obsList = FXCollections.observableArrayList(ifaces);

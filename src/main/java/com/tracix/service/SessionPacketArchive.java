@@ -8,9 +8,12 @@ import org.pcap4j.packet.namednumber.DataLinkType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -31,6 +34,7 @@ public final class SessionPacketArchive implements AutoCloseable {
     private PcapHandle deadHandle;
     private PcapDumper dumper;
     private Path sessionFile;
+    private boolean sessionOpen;
 
     public SessionPacketArchive() {
         this(Path.of(System.getProperty("user.home"), ".tracix", "captures"));
@@ -44,38 +48,77 @@ public final class SessionPacketArchive implements AutoCloseable {
         close();
         storedPackets.set(0);
         writeFailures.set(0);
+        sessionOpen = false;
+
+        if (!com.tracix.ai.ConfigLoader.isArchiveEnabled()) {
+            logger.info("Session packet archiving is disabled by configuration.");
+            return false;
+        }
 
         try {
             Files.createDirectories(captureDirectory);
+            restrictToOwner(captureDirectory, true);
             // Make room for the new session before opening it so older archives
             // never accumulate without bound.
             pruneOldArchives(captureDirectory,
                     com.tracix.ai.ConfigLoader.getArchiveMaxFiles() - 1,
                     com.tracix.ai.ConfigLoader.getArchiveMaxBytes());
             sessionFile = captureDirectory.resolve("tracix-session-" + LocalDateTime.now().format(FILE_TIME) + ".pcap");
-            deadHandle = Pcaps.openDead(DataLinkType.EN10MB, 65_536);
-            dumper = deadHandle.dumpOpen(sessionFile.toString());
-            logger.info("Session packet archive opened: {}", sessionFile);
+            sessionOpen = true;
+            logger.info("Session packet archive prepared: {}", sessionFile);
             return true;
         } catch (Exception error) {
-            logger.error("Unable to open the session packet archive", error);
+            logger.error("Unable to prepare the session packet archive", error);
             closeResources();
             sessionFile = null;
+            sessionOpen = false;
             return false;
         }
     }
 
     public synchronized boolean append(Packet packet, Instant timestamp) {
-        if (packet == null || dumper == null || !dumper.isOpen()) return false;
+        if (packet == null || !sessionOpen || sessionFile == null) return false;
         try {
-            dumper.dump(packet, timestamp != null ? timestamp : Instant.now());
+            if (dumper == null) {
+                DataLinkType linkType = com.tracix.model.CapturedPacket.detectDataLinkType(packet);
+                if (linkType == null) linkType = DataLinkType.EN10MB;
+                deadHandle = Pcaps.openDead(linkType, 65_536);
+                dumper = deadHandle.dumpOpen(sessionFile.toString());
+                restrictToOwner(sessionFile, false);
+                logger.info("Session packet archive opened ({}): {}", linkType, sessionFile);
+            }
+            if (!dumper.isOpen()) return false;
+            Instant ts = timestamp != null ? timestamp : Instant.now();
+            dumper.dump(packet, Timestamp.from(ts));
             long count = storedPackets.incrementAndGet();
-            if (count % 250 == 0) dumper.flush();
+            if (count % 2000 == 0) dumper.flush();
             return true;
         } catch (Exception error) {
             writeFailures.incrementAndGet();
             logger.warn("Unable to archive captured packet: {}", error.getMessage());
             return false;
+        }
+    }
+
+    private static void restrictToOwner(Path path, boolean isDirectory) {
+        if (path == null || !Files.exists(path)) return;
+        try {
+            if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(
+                        isDirectory ? "rwx------" : "rw-------"));
+            } else {
+                File f = path.toFile();
+                f.setReadable(false, false);
+                f.setWritable(false, false);
+                f.setReadable(true, true);
+                f.setWritable(true, true);
+                if (isDirectory) {
+                    f.setExecutable(false, false);
+                    f.setExecutable(true, true);
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("Could not apply owner-only permissions to {}: {}", path, e.getMessage());
         }
     }
 

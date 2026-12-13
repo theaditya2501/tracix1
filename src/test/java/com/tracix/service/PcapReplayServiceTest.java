@@ -9,6 +9,7 @@ import org.pcap4j.packet.UnknownPacket;
 import org.pcap4j.packet.namednumber.DataLinkType;
 
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,7 +29,7 @@ class PcapReplayServiceTest {
         try (PcapHandle dead = Pcaps.openDead(DataLinkType.EN10MB, 65_536);
              PcapDumper dumper = dead.dumpOpen(capture.toString())) {
             for (Instant timestamp : expected) {
-                dumper.dump(new UnknownPacket.Builder().rawData(new byte[60]).build(), timestamp);
+                dumper.dump(new UnknownPacket.Builder().rawData(new byte[60]).build(), Timestamp.from(timestamp));
             }
         }
 

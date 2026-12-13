@@ -192,9 +192,13 @@ public class SettingsDialog {
         externalAiEnabled.setSelected(ConfigLoader.isExternalAiEnabled());
         externalAiEnabled.setStyle("-fx-text-fill: #F8FAFC; -fx-font-weight: bold;");
 
+        CheckBox maskLocalAddresses = new CheckBox("Mask local IP and MAC addresses (replace with HOST_1 / MAC_1)");
+        maskLocalAddresses.setSelected(ConfigLoader.isMaskLocalAddressesEnabled());
+        maskLocalAddresses.setStyle("-fx-text-fill: #CBD5E1; -fx-font-size: 12px;");
+
         Label privacyNotice = new Label(
-                "When enabled, AI actions send network metadata to Groq, including IP/MAC addresses, " +
-                "hostnames, domains, fingerprints, services, and threat details. Packet payload bytes are not sent.");
+                "When enabled, AI actions send network metadata to Groq: IPs, MACs, hostnames, " +
+                "domains, user agents, fingerprints, services, and threat details. Packet payload bytes are not sent.");
         privacyNotice.setWrapText(true);
         privacyNotice.setMaxWidth(720);
         privacyNotice.setStyle("-fx-text-fill: #F59E0B; -fx-font-size: 11px;");
@@ -302,7 +306,7 @@ public class SettingsDialog {
         aiGrid.add(modelLabel, 0, 3);
         aiGrid.add(modelField, 1, 3);
 
-        aiBox.getChildren().addAll(aiHeading, externalAiEnabled, privacyNotice, aiGrid);
+        aiBox.getChildren().addAll(aiHeading, externalAiEnabled, maskLocalAddresses, privacyNotice, aiGrid);
         Tab aiTab = new Tab("External AI");
         aiTab.setContent(aiBox);
         aiTab.setClosable(false);
@@ -505,6 +509,7 @@ public class SettingsDialog {
             String updatedKey = keyFieldPlain.isVisible() ? keyFieldPlain.getText().trim() : keyFieldMasked.getText().trim();
             ConfigLoader.saveSetting("groq.api.keys", updatedKey);
             ConfigLoader.saveSetting("ai.external.enabled", String.valueOf(externalAiEnabled.isSelected()));
+            ConfigLoader.saveSetting("ai.mask.local.addresses", String.valueOf(maskLocalAddresses.isSelected()));
             ConfigLoader.saveSetting("groq.model", modelField.getText().trim());
             ConfigLoader.saveSetting("capture.default.interface", ifaceField.getText().trim());
 

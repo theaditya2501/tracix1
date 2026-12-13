@@ -33,10 +33,10 @@ public class AIProviderManager {
         currentProviderIndex = 0;
     }
 
-    // Item 19 & 20: Intelligent key rotation and informative error feedback
+    // Item 19 & 20: Intelligent key rotation; returns null when unavailable so callers fall back locally
     public synchronized String generateText(String prompt) {
         if (providers.isEmpty()) {
-            return "AI features are disabled. Please configure a Groq API key in Settings.";
+            return null;
         }
 
         int attempts = 0;
@@ -68,8 +68,8 @@ public class AIProviderManager {
         }
 
         if (!lastError.isEmpty()) {
-            return "AI Analysis Unavailable\n\nReason: " + lastError + "\n\nNetwork monitoring and deterministic security detection continue uninterrupted.";
+            logger.warn("All AI providers failed (last error: {}). Falling back to local analysis.", lastError);
         }
-        return "No AI providers are available at this moment. Please check your internet connection or API settings.";
+        return null;
     }
 }

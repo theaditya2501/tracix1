@@ -962,12 +962,13 @@ public class DashboardView {
             String dir = directionFilter.getValue();
             String proto = protocolFilter.getValue();
             String event = eventFilter.getValue();
+            java.util.function.Predicate<CapturedPacket> searchPred = compileSearchPredicate(search);
 
             filteredPackets.setPredicate(packet ->
                     matchesDirection(packet, dir) &&
                     matchesProtocol(packet, proto) &&
                     matchesEvent(packet, event) &&
-                    matchesSearch(packet, search)
+                    searchPred.test(packet)
             );
 
             updateCounterBadge.run();
@@ -1043,7 +1044,7 @@ public class DashboardView {
             }
         });
 
-        startBtn.setOnAction(e -> controller.startCapture(interfaceInfo, status, statusBar, startBtn, stopBtn, pauseBtn, resumeBtn, packetData));
+        startBtn.setOnAction(e -> controller.startCapture(this.currentInterface, status, statusBar, startBtn, stopBtn, pauseBtn, resumeBtn, packetData));
         stopBtn.setOnAction(e -> controller.stopCapture(status, statusBar, startBtn, stopBtn, pauseBtn, resumeBtn));
         pauseBtn.setOnAction(e -> controller.pauseCapture(status, statusBar, pauseBtn, resumeBtn));
         resumeBtn.setOnAction(e -> controller.resumeCapture(status, statusBar, pauseBtn, resumeBtn));
@@ -1426,40 +1427,49 @@ public class DashboardView {
         return q;
     }
 
-    private boolean matchesSearch(CapturedPacket packet, String searchText) {
-        if (searchText == null) return true;
+    private java.util.function.Predicate<CapturedPacket> compileSearchPredicate(String searchText) {
+        if (searchText == null) return p -> true;
         String query = searchText.trim();
-        if (query.isEmpty()) return true;
+        if (query.isEmpty()) return p -> true;
 
-        query = normalizeQuery(query);
-
-        // Split on || or OR for disjunction
-        if (query.contains("||") || query.toLowerCase(Locale.ROOT).contains(" or ")) {
-            String[] orTokens = query.split("\\|\\||(?i)\\s+or\\s+");
-            for (String orToken : orTokens) {
+        String normalized = normalizeQuery(query);
+        if (normalized.contains("||") || normalized.toLowerCase(Locale.ROOT).contains(" or ")) {
+            String[] rawOr = normalized.split("\\|\\||(?i)\\s+or\\s+");
+            java.util.List<String[]> orGroups = new java.util.ArrayList<>();
+            for (String orToken : rawOr) {
                 String sub = orToken.trim();
-                if (sub.isEmpty()) continue;
-                if (matchesConjunction(packet, sub)) {
-                    return true;
+                if (!sub.isEmpty()) {
+                    orGroups.add(splitConjunctionTokens(sub));
                 }
             }
-            return false;
+            if (orGroups.isEmpty()) return p -> true;
+            return packet -> {
+                for (String[] group : orGroups) {
+                    if (matchesAllTokens(packet, group)) return true;
+                }
+                return false;
+            };
         }
 
-        return matchesConjunction(packet, query);
+        String[] tokens = splitConjunctionTokens(normalized);
+        return packet -> matchesAllTokens(packet, tokens);
     }
 
-    private boolean matchesConjunction(CapturedPacket packet, String expr) {
-        // Split on whitespace or && or AND for conjunction
-        String[] tokens = expr.split("&&|(?i)\\s+and\\s+|\\s+");
+    private static String[] splitConjunctionTokens(String expr) {
+        return expr.split("&&|(?i)\\s+and\\s+|\\s+");
+    }
+
+    private boolean matchesAllTokens(CapturedPacket packet, String[] tokens) {
         for (String rawToken : tokens) {
             String token = rawToken.trim();
             if (token.isEmpty()) continue;
-            if (!matchesToken(packet, token)) {
-                return false;
-            }
+            if (!matchesToken(packet, token)) return false;
         }
         return true;
+    }
+
+    private boolean matchesSearch(CapturedPacket packet, String searchText) {
+        return compileSearchPredicate(searchText).test(packet);
     }
 
     private boolean matchesToken(CapturedPacket packet, String token) {
@@ -1749,38 +1759,46 @@ public class DashboardView {
                                   Runnable onResetSelection) {
         ifaceMenuBtn.setOnShowing(ev -> {
             ifaceMenuBtn.getItems().clear();
-
-            List<InterfaceInfo> ifaces = new com.tracix.service.NetworkService().getNetworkInterfaces();
-            for (InterfaceInfo iface : ifaces) {
-                boolean isCur = currentInterface != null && iface.getDisplayName().equalsIgnoreCase(currentInterface.getDisplayName());
-                String label = (isCur ? "✓ " : "   ") + iface.getDisplayName();
-                if (iface.isActiveRoute()) {
-                    label += " ★ ACTIVE INTERNET ROUTE";
-                } else if (iface.isRecommended()) {
-                    label += " ★ RECOMMENDED";
-                } else if (!"-".equals(iface.getIp())) {
-                    label += " (" + iface.getIp() + ")";
-                }
-
-                MenuItem item = new MenuItem(label);
-                if (isCur) {
-                    item.setStyle("-fx-font-weight: 800; -fx-text-fill: #D6B875;");
-                }
-                item.setOnAction(e -> {
-                    if (!isCur) {
-                        switchCaptureInterface(iface, status, statusBar, startBtn, stopBtn, pauseBtn, resumeBtn, packetData, ifaceMenuBtn, onResetSelection);
-                    }
-                });
-                ifaceMenuBtn.getItems().add(item);
-            }
-
-            ifaceMenuBtn.getItems().add(new SeparatorMenuItem());
+            MenuItem loadingItem = new MenuItem("Scanning network adapters…");
+            loadingItem.setDisable(true);
             MenuItem fullScannerItem = new MenuItem("↻ Open Mission Control Interface Scanner…");
             fullScannerItem.setOnAction(e -> {
                 shutdown();
                 onChangeInterface.run();
             });
-            ifaceMenuBtn.getItems().add(fullScannerItem);
+            ifaceMenuBtn.getItems().addAll(loadingItem, new SeparatorMenuItem(), fullScannerItem);
+
+            Thread scanThread = new Thread(() -> {
+                List<InterfaceInfo> ifaces = new com.tracix.service.NetworkService().getNetworkInterfaces();
+                Platform.runLater(() -> {
+                    ifaceMenuBtn.getItems().clear();
+                    for (InterfaceInfo iface : ifaces) {
+                        boolean isCur = currentInterface != null && iface.getDisplayName().equalsIgnoreCase(currentInterface.getDisplayName());
+                        String label = (isCur ? "✓ " : "   ") + iface.getDisplayName();
+                        if (iface.isActiveRoute()) {
+                            label += " ★ ACTIVE INTERNET ROUTE";
+                        } else if (iface.isRecommended()) {
+                            label += " ★ RECOMMENDED";
+                        } else if (!"-".equals(iface.getIp())) {
+                            label += " (" + iface.getIp() + ")";
+                        }
+
+                        MenuItem item = new MenuItem(label);
+                        if (isCur) {
+                            item.setStyle("-fx-font-weight: 800; -fx-text-fill: #D6B875;");
+                        }
+                        item.setOnAction(e -> {
+                            if (!isCur) {
+                                switchCaptureInterface(iface, status, statusBar, startBtn, stopBtn, pauseBtn, resumeBtn, packetData, ifaceMenuBtn, onResetSelection);
+                            }
+                        });
+                        ifaceMenuBtn.getItems().add(item);
+                    }
+                    ifaceMenuBtn.getItems().addAll(new SeparatorMenuItem(), fullScannerItem);
+                });
+            }, "tracix-iface-menu-scan");
+            scanThread.setDaemon(true);
+            scanThread.start();
         });
 
         // Trigger once to pre-populate items for keyboard/accessibility

@@ -79,14 +79,17 @@ public class CapturedPacket {
     }
 
     /** Link type of the outermost frame, or null if it can't be rebuilt from bytes. */
-    private static DataLinkType detectDataLinkType(Packet packet) {
+    public static DataLinkType detectDataLinkType(Packet packet) {
         if (packet == null) return null;
-        Packet outer = packet instanceof org.pcap4j.core.PcapPacket pcap ? pcap.getPayload() : packet;
-        if (outer instanceof org.pcap4j.packet.EthernetPacket) return DataLinkType.EN10MB;
-        if (outer instanceof org.pcap4j.packet.BsdLoopbackPacket) return DataLinkType.NULL;
-        if (outer instanceof org.pcap4j.packet.LinuxSllPacket) return DataLinkType.LINUX_SLL;
-        if (outer instanceof org.pcap4j.packet.IpPacket) return DataLinkType.RAW;
+        if (packet instanceof org.pcap4j.packet.EthernetPacket) return DataLinkType.EN10MB;
+        if (packet instanceof org.pcap4j.packet.BsdLoopbackPacket) return DataLinkType.NULL;
+        if (packet instanceof org.pcap4j.packet.LinuxSllPacket) return DataLinkType.LINUX_SLL;
+        if (packet instanceof org.pcap4j.packet.IpPacket) return DataLinkType.RAW;
         return null;
+    }
+
+    public DataLinkType getDataLinkType() {
+        return dataLinkType;
     }
 
     /**

@@ -43,6 +43,7 @@ public class SynFloodDetector implements RuleEngine {
             String dstIp = packet.getDestination();
             int dstPort = tcp.getHeader().getDstPort().valueAsInt();
             long now = packet.getTimestamp() != null ? packet.getTimestamp().toEpochMilli() : System.currentTimeMillis();
+            if (now > latestPacketTime) latestPacketTime = now;
 
             // 1. Single-Source SYN Flood Check
             String singleKey = srcIp + "->" + dstIp + ":" + dstPort;
@@ -113,7 +114,7 @@ public class SynFloodDetector implements RuleEngine {
         // Expire old trackers. This used to run on every packet once more than
         // 500 were tracked, scanning them all even when none had expired yet,
         // which made per-packet cost grow with the number of active sources.
-        long nowMillis = System.currentTimeMillis();
+        long nowMillis = latestPacketTime > 0 ? latestPacketTime : System.currentTimeMillis();
         if ((singleTrackers.size() > 500 || victimTrackers.size() > 500)
                 && nowMillis - lastCleanupMillis >= CLEANUP_INTERVAL_MS) {
             lastCleanupMillis = nowMillis;
@@ -133,10 +134,13 @@ public class SynFloodDetector implements RuleEngine {
     private static final long CLEANUP_INTERVAL_MS = 1_000;
     private static final int MAX_TRACKERS = 20_000;
     private long lastCleanupMillis;
+    private volatile long latestPacketTime = 0L;
 
     public void clear() {
         singleTrackers.clear();
         victimTrackers.clear();
+        latestPacketTime = 0L;
+        lastCleanupMillis = 0L;
     }
 
     private static class SingleSourceTracker {

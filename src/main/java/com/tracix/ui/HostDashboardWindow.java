@@ -803,8 +803,8 @@ public class HostDashboardWindow {
             });
         }
 
-        // Auto-scroll listener for incoming packets
-        allPackets.addListener((javafx.collections.ListChangeListener<CapturedPacket>) c -> {
+        // Auto-scroll listener for incoming packets (removed when window closes)
+        final javafx.collections.ListChangeListener<CapturedPacket> packetListener = c -> {
             if (autoScrollToggle.isSelected()) {
                 javafx.application.Platform.runLater(() -> {
                     if (!hostPackets.isEmpty()) {
@@ -812,6 +812,11 @@ public class HostDashboardWindow {
                     }
                 });
             }
+        };
+        allPackets.addListener(packetListener);
+        stage.setOnHidden(event -> {
+            OPEN_WINDOWS.remove(windowKey, stage);
+            allPackets.removeListener(packetListener);
         });
 
         SplitPane splitPane = new SplitPane(packetTable, inspectorBox);

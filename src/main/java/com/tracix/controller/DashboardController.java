@@ -146,6 +146,8 @@ public class DashboardController {
     private volatile boolean uiSuspended;
     private Timeline uiBatchTimeline;
     private ObservableList<CapturedPacket> boundPacketList;
+    private volatile File importedPcapFile;
+    private volatile boolean clearedSinceCapture;
     private volatile List<Connection> activeConnsSnapshot = null;
     private long connsSnapshotAtNanos; // guarded by pipelineLock
 
@@ -198,6 +200,8 @@ public class DashboardController {
         });
         captureStartTime = System.currentTimeMillis();
         this.boundPacketList = packetList;
+        this.importedPcapFile = null;
+        this.clearedSinceCapture = false;
         captureState = CaptureState.CAPTURING;
 
         startUiBatching(packetList);
@@ -397,6 +401,8 @@ public class DashboardController {
         }
 
         clearPackets(packetList, () -> {});
+        this.importedPcapFile = file;
+        this.clearedSinceCapture = false;
         this.boundPacketList = packetList;
         startUiBatching(packetList);
 
@@ -421,6 +427,16 @@ public class DashboardController {
     public void stopCapture(Label toolbarStatusLabel, StatusBarView statusBar, Button startButton, Button stopButton, Button pauseButton, Button resumeButton) {
         stopAutomaticDiscovery();
         captureService.stopCapture();
+        // Allow queued packets to drain through the processor before closing archive / final UI flush
+        long drainDeadline = System.currentTimeMillis() + 1_000L;
+        while (!captureQueue.isEmpty() && System.currentTimeMillis() < drainDeadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
         sessionPacketArchive.close();
         captureStartTime = 0;
         captureState = CaptureState.STOPPED;
@@ -464,6 +480,8 @@ public class DashboardController {
         capturedAtSource.set(0);
         droppedByBackpressure.set(0);
         omittedFromLiveView.set(0);
+        importedPcapFile = null;
+        clearedSinceCapture = true;
         captureService.resetPausedDiscardCount();
         if (captureService.isCapturing()) {
             captureState = captureService.isPaused() ? CaptureState.PAUSED : CaptureState.CAPTURING;
@@ -604,7 +622,11 @@ public class DashboardController {
 
     public void generateDashboardInsights(Consumer<AIReport> callback) {
         if (!aiRequestInProgress.compareAndSet(false, true)) {
-            logger.warn("Security intelligence generation already in progress, coalescing/ignoring duplicate request");
+            logger.warn("Security intelligence generation already in progress, returning busy notice");
+            if (callback != null) {
+                Platform.runLater(() -> callback.accept(new AIReport("Analysis In Progress",
+                        List.of(new AIInsight("Another AI analysis is already running. Please wait for it to finish.")))));
+            }
             return;
         }
         aiExecutor.submit(() -> {
@@ -623,7 +645,11 @@ public class DashboardController {
 
     public void generateHostInsights(String hostIp, Consumer<AIReport> callback) {
         if (!aiRequestInProgress.compareAndSet(false, true)) {
-            logger.warn("Device intelligence generation already in progress, coalescing/ignoring duplicate request");
+            logger.warn("Device intelligence generation already in progress, returning busy notice");
+            if (callback != null) {
+                Platform.runLater(() -> callback.accept(new AIReport("Analysis In Progress",
+                        List.of(new AIInsight("Another AI analysis is already running. Please wait for it to finish.")))));
+            }
             return;
         }
         aiExecutor.submit(() -> {
@@ -642,7 +668,11 @@ public class DashboardController {
 
     public void generateSecurityInsights(Consumer<AIReport> callback) {
         if (!aiRequestInProgress.compareAndSet(false, true)) {
-            logger.warn("Security intelligence generation already in progress, coalescing/ignoring duplicate request");
+            logger.warn("Security intelligence generation already in progress, returning busy notice");
+            if (callback != null) {
+                Platform.runLater(() -> callback.accept(new AIReport("Analysis In Progress",
+                        List.of(new AIInsight("Another AI analysis is already running. Please wait for it to finish.")))));
+            }
             return;
         }
         aiExecutor.submit(() -> {
@@ -661,7 +691,11 @@ public class DashboardController {
 
     public void generateExecutiveReport(Consumer<AIReport> callback) {
         if (!aiRequestInProgress.compareAndSet(false, true)) {
-            logger.warn("Report generation already in progress, coalescing/ignoring duplicate request");
+            logger.warn("Report generation already in progress, returning busy notice");
+            if (callback != null) {
+                Platform.runLater(() -> callback.accept(new AIReport("Analysis In Progress",
+                        List.of(new AIInsight("Another AI analysis is already running. Please wait for it to finish.")))));
+            }
             return;
         }
         aiExecutor.submit(() -> {
@@ -688,26 +722,31 @@ public class DashboardController {
             return;
         }
         aiExecutor.submit(() -> {
-            AIOSIdentifier.IdentificationResult res = AIOSIdentifier.identify(aiEngine, host);
             boolean success = false;
-            if (res != null && res.os() != null && !res.os().isBlank() && !res.os().equalsIgnoreCase("Unknown")) {
-                Platform.runLater(() -> {
-                    host.setOperatingSystem(res.os(), 3, "Groq AI: " + res.reasoning(), "Groq AI Analysis");
-                    host.setOsConfidencePercent(res.confidencePercent());
-                    host.setDeviceType(res.deviceType());
-                    if (res.brand() != null && !res.brand().isBlank() && !res.brand().equals("-") && !res.brand().equalsIgnoreCase("Unknown")) {
-                        host.setDeviceBrand(res.brand());
-                    }
-                    if (res.model() != null && !res.model().isBlank() && !res.model().equals("-") && !res.model().equalsIgnoreCase("Unknown")) {
-                        host.setDeviceModel(res.model());
-                    }
-                    host.addOsEvidence("• Groq AI Inference: " + res.reasoning());
-                });
-                success = true;
-            }
-            final boolean finalSuccess = success;
-            if (onComplete != null) {
-                Platform.runLater(() -> onComplete.accept(finalSuccess));
+            try {
+                AIOSIdentifier.IdentificationResult res = AIOSIdentifier.identify(aiEngine, host);
+                if (res != null && res.os() != null && !res.os().isBlank() && !res.os().equalsIgnoreCase("Unknown")) {
+                    Platform.runLater(() -> {
+                        host.setOperatingSystem(res.os(), 3, "Groq AI: " + res.reasoning(), "Groq AI Analysis");
+                        host.setOsConfidencePercent(res.confidencePercent());
+                        host.setDeviceType(res.deviceType());
+                        if (res.brand() != null && !res.brand().isBlank() && !res.brand().equals("-") && !res.brand().equalsIgnoreCase("Unknown")) {
+                            host.setDeviceBrand(res.brand());
+                        }
+                        if (res.model() != null && !res.model().isBlank() && !res.model().equals("-") && !res.model().equalsIgnoreCase("Unknown")) {
+                            host.setDeviceModel(res.model());
+                        }
+                        host.addOsEvidence("• Groq AI Inference: " + res.reasoning());
+                    });
+                    success = true;
+                }
+            } catch (Exception e) {
+                logger.warn("AI host identification failed for {}", host.getIp(), e);
+            } finally {
+                final boolean finalSuccess = success;
+                if (onComplete != null) {
+                    Platform.runLater(() -> onComplete.accept(finalSuccess));
+                }
             }
         });
     }
@@ -833,7 +872,21 @@ public class DashboardController {
         fileChooser.setInitialFileName("tracix_capture.pcap");
         File file = fileChooser.showSaveDialog(new Stage());
         if (file != null) {
-            if (sessionPacketArchive.getStoredPackets() > 0) {
+            File imported = this.importedPcapFile;
+            boolean cleared = this.clearedSinceCapture;
+            if (imported != null && imported.isFile() && !cleared) {
+                ioExecutor.submit(() -> {
+                    try {
+                        java.nio.file.Files.copy(imported.toPath(), file.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } catch (Exception e) {
+                        logger.error("PCAP copy failed", e);
+                        showExportNotice("Export Failed", "Failed to copy imported PCAP: " + e.getMessage());
+                    }
+                });
+                return;
+            }
+            if (!cleared && sessionPacketArchive.getStoredPackets() > 0) {
                 ioExecutor.submit(() -> {
                     if (!sessionPacketArchive.copySnapshot(file.toPath())) {
                         showExportNotice("Export Failed", "Failed to copy the complete session PCAP archive.");
@@ -966,33 +1019,42 @@ public class DashboardController {
     public void shutdown() {
         stopAutomaticDiscovery();
         captureProcessorRunning = false;
-        captureService.stopCapture();
-        sessionPacketArchive.close();
         if (uiBatchTimeline != null) {
             uiBatchTimeline.stop();
         }
-        processorExecutor.shutdown();
-        ioExecutor.shutdown();
-        aiExecutor.shutdown();
-        discoveryScheduler.shutdownNow();
-        try {
-            if (!processorExecutor.awaitTermination(800, TimeUnit.MILLISECONDS)) {
+        Runnable blockingTeardown = () -> {
+            captureService.stopCapture();
+            sessionPacketArchive.close();
+            processorExecutor.shutdown();
+            ioExecutor.shutdown();
+            aiExecutor.shutdown();
+            discoveryScheduler.shutdownNow();
+            try {
+                if (!processorExecutor.awaitTermination(800, TimeUnit.MILLISECONDS)) {
+                    processorExecutor.shutdownNow();
+                }
+                if (!ioExecutor.awaitTermination(800, TimeUnit.MILLISECONDS)) {
+                    ioExecutor.shutdownNow();
+                }
+                if (!aiExecutor.awaitTermination(800, TimeUnit.MILLISECONDS)) {
+                    aiExecutor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
                 processorExecutor.shutdownNow();
-            }
-            if (!ioExecutor.awaitTermination(800, TimeUnit.MILLISECONDS)) {
                 ioExecutor.shutdownNow();
-            }
-            if (!aiExecutor.awaitTermination(800, TimeUnit.MILLISECONDS)) {
                 aiExecutor.shutdownNow();
+                Thread.currentThread().interrupt();
             }
-        } catch (InterruptedException e) {
-            processorExecutor.shutdownNow();
-            ioExecutor.shutdownNow();
-            aiExecutor.shutdownNow();
-            Thread.currentThread().interrupt();
+            captureQueue.clear();
+            uiPacketBuffer.clear();
+        };
+        if (Platform.isFxApplicationThread()) {
+            Thread t = new Thread(blockingTeardown, "tracix-shutdown");
+            t.setDaemon(true);
+            t.start();
+        } else {
+            blockingTeardown.run();
         }
-        captureQueue.clear();
-        uiPacketBuffer.clear();
     }
 
     private void setCaptureButtons(Button startButton, Button stopButton, Button pauseButton, Button resumeButton, boolean capturing, boolean paused) {

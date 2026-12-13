@@ -4,21 +4,31 @@ import com.tracix.model.CapturedPacket;
 import org.pcap4j.packet.TcpPacket;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 
 public class SessionManager {
 
-    private final ConcurrentHashMap<String, Session> activeSessions = new ConcurrentHashMap<>();
+    private static final long SNAPSHOT_INTERVAL_MS = 500L;
+    public static final int MAX_SESSIONS = 5_000;
+
+    private final Map<String, Session> activeSessions = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Session> eldest) {
+                    return size() > MAX_SESSIONS;
+                }
+            });
     private final DomainManager domainManager;
+    private volatile List<Session> cachedSnapshot = List.of();
+    private volatile long lastSnapshotTimeMillis = 0L;
+    private volatile boolean snapshotDirty = false;
 
     public SessionManager(DomainManager domainManager) {
         this.domainManager = domainManager;
     }
-
-    public static final int MAX_SESSIONS = 5_000;
-    private volatile long lastEvictionTime = 0;
 
     public void processPacket(CapturedPacket packet) {
         if (packet == null) return;
@@ -38,9 +48,6 @@ public class SessionManager {
         // Determine which IP is the local device
         String localIp = isUpload ? srcIp : (isLocalIp(dstIp) ? dstIp : srcIp);
 
-        final String finalLocalIp = localIp;
-        final boolean finalIsUpload = isUpload;
-
         // Check if TCP connection is terminating (FIN/RST)
         boolean isTerminating = false;
         if (packet.getRawPacket() != null && packet.getRawPacket().contains(TcpPacket.class)) {
@@ -49,51 +56,19 @@ public class SessionManager {
                 isTerminating = tcp.getHeader().getFin() || tcp.getHeader().getRst();
             }
         }
-        final boolean terminating = isTerminating;
 
-        if (activeSessions.size() >= MAX_SESSIONS) {
-            enforceSessionCapacity();
-        }
-
-        activeSessions.compute(sessionKey, (key, existingSession) -> {
-            if (existingSession == null) {
-                Session newSession = new Session(key, packetTime);
-                newSession.setHostIp(finalLocalIp);
-                if (finalIsUpload) newSession.addUpload(bytes, packetTime);
-                else newSession.addDownload(bytes, packetTime);
-                if (terminating) newSession.close();
-                return newSession;
-            } else {
-                existingSession.setHostIp(finalLocalIp);
-                if (finalIsUpload) existingSession.addUpload(bytes, packetTime);
-                else existingSession.addDownload(bytes, packetTime);
-                if (terminating) existingSession.close();
-                return existingSession;
+        synchronized (activeSessions) {
+            Session session = activeSessions.get(sessionKey);
+            if (session == null) {
+                session = new Session(sessionKey, packetTime);
+                activeSessions.put(sessionKey, session);
             }
-        });
-    }
-
-    private synchronized void enforceSessionCapacity() {
-        long now = System.currentTimeMillis();
-        if (now - lastEvictionTime < 2000) return;
-        lastEvictionTime = now;
-
-        // Evict closed sessions or sessions inactive > 30 minutes
-        long timeout = 30 * 60 * 1000L;
-        activeSessions.entrySet().removeIf(entry -> {
-            Session s = entry.getValue();
-            return s.getState() == SessionState.CLOSED || s.getState() == SessionState.EXPIRED || (now - s.getLastSeen() > timeout);
-        });
-
-        if (activeSessions.size() >= MAX_SESSIONS) {
-            int toRemove = activeSessions.size() / 10;
-            java.util.Iterator<String> it = activeSessions.keySet().iterator();
-            while (it.hasNext() && toRemove > 0) {
-                it.next();
-                it.remove();
-                toRemove--;
-            }
+            session.setHostIp(localIp);
+            if (isUpload) session.addUpload(bytes, packetTime);
+            else session.addDownload(bytes, packetTime);
+            if (isTerminating) session.close();
         }
+        snapshotDirty = true;
     }
 
     private boolean isLocalIp(String ip) {
@@ -102,15 +77,32 @@ public class SessionManager {
 
     public List<Session> getActiveSessions() {
         long now = System.currentTimeMillis();
-        List<Session> sessions = new ArrayList<>(activeSessions.values());
+        if (!snapshotDirty && !cachedSnapshot.isEmpty()) {
+            return cachedSnapshot;
+        }
+        if (now - lastSnapshotTimeMillis < SNAPSHOT_INTERVAL_MS && !cachedSnapshot.isEmpty()) {
+            return cachedSnapshot;
+        }
+        List<Session> sessions;
+        synchronized (activeSessions) {
+            sessions = new ArrayList<>(activeSessions.values());
+        }
         for (Session session : sessions) {
             session.evaluateLifecycle(now);
         }
         com.tracix.utils.LiveSort.sortDescending(sessions, Session::getTotalBytes);
-        return sessions;
+        List<Session> immutable = Collections.unmodifiableList(sessions);
+        cachedSnapshot = immutable;
+        lastSnapshotTimeMillis = now;
+        snapshotDirty = false;
+        return immutable;
     }
 
     public void clear() {
-        activeSessions.clear();
+        synchronized (activeSessions) {
+            activeSessions.clear();
+        }
+        cachedSnapshot = List.of();
+        snapshotDirty = false;
     }
 }

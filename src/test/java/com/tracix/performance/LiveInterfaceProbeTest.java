@@ -1,6 +1,7 @@
 package com.tracix.performance;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.pcap4j.core.PcapHandle;
 import org.pcap4j.core.PcapNetworkInterface;
@@ -9,6 +10,7 @@ import org.pcap4j.packet.Packet;
 
 import java.util.List;
 
+@Tag("live")
 class LiveInterfaceProbeTest {
 
     @Test

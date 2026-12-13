@@ -14,7 +14,7 @@ public class CaptureService {
     private static final Logger logger = LoggerFactory.getLogger(CaptureService.class);
     // Give Npcap/libpcap room to absorb short bursts while the lossless
     // application queue applies backpressure to the capture thread.
-    private static final int NATIVE_CAPTURE_BUFFER_BYTES = 16 * 1024 * 1024;
+    private static final int NATIVE_CAPTURE_BUFFER_BYTES = 32 * 1024 * 1024;
 
     private volatile boolean capturing = false;
     private volatile boolean paused = false;
@@ -33,8 +33,9 @@ public class CaptureService {
         java.time.Instant until = pausedUntil;
         return until == null || timestamp.isBefore(until);
     }
-    private PcapHandle handle;
+    private volatile PcapHandle handle;
     private Thread captureThread;
+    private Thread lastCaptureThread;
     private CaptureMode captureMode = CaptureMode.STANDARD; // Item 8
 
     public synchronized void setCaptureMode(CaptureMode mode) {
@@ -87,11 +88,18 @@ public class CaptureService {
             return false;
         }
 
-        if (captureThread != null && captureThread.isAlive()) {
+        Thread prevThread = lastCaptureThread != null ? lastCaptureThread : captureThread;
+        if (prevThread != null && prevThread.isAlive()) {
             try {
-                captureThread.join(1500);
+                prevThread.join(3000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+            if (prevThread.isAlive()) {
+                String msg = "Previous capture is still shutting down. Please try again in a moment.";
+                logger.warn("Capture start refused: {}", msg);
+                if (onError != null) onError.accept(msg);
+                return false;
             }
         }
 
@@ -106,7 +114,10 @@ public class CaptureService {
         captureThread = new Thread(() -> {
             try {
                 if (!NetworkService.isPcapAvailable()) {
-                    String msg = "Network interface unavailable: Npcap packet capture driver is not installed on this system. Live capture requires Npcap (https://npcap.com).";
+                    boolean isWin = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+                    String msg = isWin
+                            ? "Network interface unavailable: Npcap packet capture driver is not installed on this system. Live capture requires Npcap (https://npcap.com)."
+                            : "Network interface unavailable: libpcap is not available or cannot be loaded on this system. Install libpcap and ensure packet capture permissions are configured.";
                     logger.error("Capture Error: {}", msg);
                     capturing = false;
                     if (onError != null) onError.accept(msg);
@@ -207,11 +218,12 @@ public class CaptureService {
             String devDesc = selectedDevice.getDescription() != null ? selectedDevice.getDescription() : selectedDevice.getName();
             logger.info("Capture started on '{}' [{}] in Mode: {}", devDesc, selectedDevice.getName(), captureMode);
 
+            final PcapHandle loopHandle = h;
             int consecutiveReadErrors = 0;
-            while (capturing && handle != null && handle.isOpen()) {
+            while (capturing && loopHandle.isOpen()) {
                 Packet packet;
                 try {
-                    packet = handle.getNextPacket();
+                    packet = loopHandle.getNextPacket();
                     consecutiveReadErrors = 0;
                 } catch (org.pcap4j.core.NotOpenException closed) {
                     break; // handle closed: normal shutdown path
@@ -226,8 +238,8 @@ public class CaptureService {
                 }
 
                 if (packet == null || !capturing) continue;
-                java.time.Instant timestamp = packet instanceof org.pcap4j.core.PcapPacket captured
-                        ? captured.getTimestamp() : java.time.Instant.now();
+                java.sql.Timestamp ts = loopHandle.getTimestamp();
+                java.time.Instant timestamp = ts != null ? ts.toInstant() : java.time.Instant.now();
                 // Pause is judged by when the packet was captured, not when it is
                 // read: the driver hands packets over in batches, so packets
                 // captured just before Pause can be read just after it.
@@ -245,10 +257,15 @@ public class CaptureService {
                         : e.getClass().getSimpleName();
                 String userMsg;
                 String lower = rawMsg.toLowerCase(java.util.Locale.ROOT);
-                if (lower.contains("permission") || lower.contains("access")) {
-                    userMsg = "Permission denied opening network interface. Elevated Administrator privileges may be required to access Npcap.";
+                boolean isWin = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+                if (lower.contains("permission") || lower.contains("access") || lower.contains("operation not permitted")) {
+                    userMsg = isWin
+                            ? "Permission denied opening network interface. Elevated Administrator privileges may be required to access Npcap."
+                            : "Permission denied opening network interface. Grant capture capabilities (e.g. CAP_NET_RAW/CAP_NET_ADMIN) or run with libpcap capture permissions.";
                 } else if (lower.contains("pcap") || lower.contains("wpcap") || e instanceof LinkageError) {
-                    userMsg = "Network interface unavailable: Packet capture driver error (wpcap). Verify Npcap is installed with WinPcap compatibility.";
+                    userMsg = isWin
+                            ? "Network interface unavailable: Packet capture driver error (wpcap). Verify Npcap is installed with WinPcap compatibility."
+                            : "Network interface unavailable: libpcap packet capture error (" + rawMsg + "). Verify libpcap is installed and capture permissions are granted.";
                 } else {
                     userMsg = "Unable to start capture: " + rawMsg;
                 }
@@ -265,6 +282,7 @@ public class CaptureService {
 
     }, "tracix-packet-capture");
 
+        lastCaptureThread = captureThread;
         captureThread.setDaemon(true);
         captureThread.start();
         return true;

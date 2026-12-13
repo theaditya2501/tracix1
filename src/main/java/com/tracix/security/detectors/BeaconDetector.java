@@ -4,22 +4,32 @@ import com.tracix.analytics.Connection;
 import com.tracix.model.CapturedPacket;
 import com.tracix.security.*;
 
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class BeaconDetector implements RuleEngine {
 
     private final ThreatEngine threatEngine;
     private static final int MAX_ALERTED_CONNECTIONS = 500;
+    private static final int MAX_FLOW_TIMINGS = 1000;
     private final Set<String> alertedConnections = new LinkedHashSet<>();
+    private final Map<String, FlowTiming> flowTimings = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, FlowTiming> eldest) {
+                    return size() > MAX_FLOW_TIMINGS;
+                }
+            });
 
-    // Beaconing needs a connection alive for > 60 s, so sweeping the
-    // connection table every 2 s loses nothing and keeps per-packet cost flat
-    // regardless of how many connections are open.
     static final long SWEEP_INTERVAL_NANOS = 2_000_000_000L;
-    private long lastSweepNanos = Long.MIN_VALUE;
+    private static final long SWEEP_INTERVAL_MS = 2_000L;
+    private long latestPacketTimeMillis = 0L;
+    private long lastSweepMillis = Long.MIN_VALUE;
 
     public BeaconDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -27,11 +37,34 @@ public class BeaconDetector implements RuleEngine {
 
     @Override
     public void processPacket(CapturedPacket packet, List<Connection> activeConnections) {
+        long pktTime = (packet != null && packet.getTimestamp() != null)
+                ? packet.getTimestamp().toEpochMilli()
+                : System.currentTimeMillis();
+        if (pktTime > latestPacketTimeMillis) {
+            latestPacketTimeMillis = pktTime;
+        }
+
+        // Per-pair inter-arrival regularity check (last 10 gaps, CV < 0.2 over >= 6 intervals)
+        if (packet != null && packet.getSource() != null && packet.getDestination() != null
+                && !isMulticastOrBroadcast(packet.getDestination())
+                && !isMulticastOrBroadcast(packet.getSource())
+                && !isDiscoveryPort(packet.getDestinationPort())
+                && !isDiscoveryPort(packet.getSourcePort())) {
+            String flowKey = packet.getSource() + "->" + packet.getDestination();
+            FlowTiming timing = flowTimings.computeIfAbsent(flowKey, k -> new FlowTiming());
+            boolean regularBeacon = timing.record(pktTime);
+            if (regularBeacon) {
+                emitBeaconAlert(packet.getSource(), packet.getDestination(),
+                        "Periodic C2 Beaconing: " + packet.getSource() + " communicating with " + packet.getDestination() + " at highly regular intervals",
+                        packet);
+            }
+        }
+
         if (activeConnections == null || activeConnections.isEmpty()) return;
 
-        long now = System.nanoTime();
-        if (lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < SWEEP_INTERVAL_NANOS) return;
-        lastSweepNanos = now;
+        long now = latestPacketTimeMillis > 0 ? latestPacketTimeMillis : pktTime;
+        if (lastSweepMillis != Long.MIN_VALUE && now - lastSweepMillis < SWEEP_INTERVAL_MS) return;
+        lastSweepMillis = now;
 
         for (Connection conn : activeConnections) {
             // Cheap numeric test first: long-lived, few packets, low bandwidth.
@@ -44,26 +77,64 @@ public class BeaconDetector implements RuleEngine {
             if (isMulticastOrBroadcast(dstIp) || isMulticastOrBroadcast(srcIp)) continue;
             if (isDiscoveryPort(conn.getDestinationPort()) || isDiscoveryPort(conn.getSourcePort())) continue;
 
-            {
-                String key = srcIp + "->" + dstIp;
-                synchronized (alertedConnections) {
-                    if (!alertedConnections.contains(key)) {
-                        enforceAlertedCapacity();
-                        alertedConnections.add(key);
+            emitBeaconAlert(srcIp, dstIp,
+                    "Possible C2 Beaconing: " + srcIp + " maintaining periodic low-bandwidth connection to " + dstIp,
+                    packet);
+        }
+    }
 
-                        String correlationKey = "BEACONING:" + srcIp + "->" + dstIp;
-                        threatEngine.addThreat(new Threat(
-                                ThreatType.BEACONING,
-                                ThreatLevel.MEDIUM,
-                                srcIp,
-                                "Possible C2 Beaconing: " + srcIp + " maintaining periodic low-bandwidth connection to " + dstIp,
-                                Threat.getDefaultRemediation(ThreatType.BEACONING),
-                                correlationKey,
-                                packet
-                        ));
-                    }
-                }
+    private void emitBeaconAlert(String srcIp, String dstIp, String message, CapturedPacket packet) {
+        String key = srcIp + "->" + dstIp;
+        synchronized (alertedConnections) {
+            if (!alertedConnections.contains(key)) {
+                enforceAlertedCapacity();
+                alertedConnections.add(key);
+
+                String correlationKey = "BEACONING:" + key;
+                threatEngine.addThreat(new Threat(
+                        ThreatType.BEACONING,
+                        ThreatLevel.MEDIUM,
+                        srcIp,
+                        message,
+                        Threat.getDefaultRemediation(ThreatType.BEACONING),
+                        correlationKey,
+                        packet
+                ));
             }
+        }
+    }
+
+    private static class FlowTiming {
+        private static final int MAX_GAPS = 10;
+        private final long[] gaps = new long[MAX_GAPS];
+        private int count = 0;
+        private int index = 0;
+        private long lastTimestamp = -1L;
+
+        synchronized boolean record(long timestampMillis) {
+            if (lastTimestamp < 0) {
+                lastTimestamp = timestampMillis;
+                return false;
+            }
+            long gap = timestampMillis - lastTimestamp;
+            lastTimestamp = timestampMillis;
+            if (gap < 1000) return false; // ignore sub-second bursts in the same exchange
+            gaps[index] = gap;
+            index = (index + 1) % MAX_GAPS;
+            if (count < MAX_GAPS) count++;
+            if (count < 6) return false;
+
+            double sum = 0;
+            for (int i = 0; i < count; i++) sum += gaps[i];
+            double mean = sum / count;
+            if (mean < 1000) return false;
+            double var = 0;
+            for (int i = 0; i < count; i++) {
+                double d = gaps[i] - mean;
+                var += d * d;
+            }
+            double stddev = Math.sqrt(var / count);
+            return (stddev / mean) < 0.2;
         }
     }
 
@@ -83,7 +154,9 @@ public class BeaconDetector implements RuleEngine {
         synchronized (alertedConnections) {
             alertedConnections.clear();
         }
-        lastSweepNanos = Long.MIN_VALUE;
+        flowTimings.clear();
+        latestPacketTimeMillis = 0L;
+        lastSweepMillis = Long.MIN_VALUE;
     }
 
     public static boolean isMulticastOrBroadcast(String ip) {

@@ -87,6 +87,9 @@ public class ConfigLoader {
     public static boolean isExternalAiEnabled() {
         return "true".equalsIgnoreCase(props.getProperty("ai.external.enabled", "false"));
     }
+    public static boolean isMaskLocalAddressesEnabled() {
+        return "true".equalsIgnoreCase(props.getProperty("ai.mask.local.addresses", "false"));
+    }
     public static String getGroqModel() {
         String val = props.getProperty("groq.model", "openai/gpt-oss-20b");
         if (val == null || val.isBlank() || val.contains("llama-3.1") || val.equals("llama-3.1-8b-instant")) {
@@ -106,6 +109,11 @@ public class ConfigLoader {
             return 100000;
         }
     }
+    /** Whether raw packets are archived to ~/.tracix/captures during live capture. */
+    public static boolean isArchiveEnabled() {
+        return "true".equalsIgnoreCase(props.getProperty("capture.archive.enabled", "true"));
+    }
+
     /** Maximum number of session capture archives kept in ~/.tracix/captures (including the active one). */
     public static int getArchiveMaxFiles() {
         try {

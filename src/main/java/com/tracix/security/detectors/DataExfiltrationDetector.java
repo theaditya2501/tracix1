@@ -20,7 +20,9 @@ public class DataExfiltrationDetector implements RuleEngine {
     // connection table a few times per second detects a 100 MB transfer just as
     // well as sweeping per packet, without O(packets x connections) work.
     static final long SWEEP_INTERVAL_NANOS = 500_000_000L;
-    private long lastSweepNanos = Long.MIN_VALUE;
+    private static final long SWEEP_INTERVAL_MS = 500L;
+    private long latestPacketTimeMillis = 0L;
+    private long lastSweepMillis = Long.MIN_VALUE;
 
     public DataExfiltrationDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -30,9 +32,12 @@ public class DataExfiltrationDetector implements RuleEngine {
     public void processPacket(CapturedPacket packet, List<Connection> activeConnections) {
         if (activeConnections == null || activeConnections.isEmpty()) return;
 
-        long now = System.nanoTime();
-        if (lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < SWEEP_INTERVAL_NANOS) return;
-        lastSweepNanos = now;
+        long now = (packet != null && packet.getTimestamp() != null)
+                ? packet.getTimestamp().toEpochMilli()
+                : System.currentTimeMillis();
+        if (now > latestPacketTimeMillis) latestPacketTimeMillis = now;
+        if (lastSweepMillis != Long.MIN_VALUE && latestPacketTimeMillis - lastSweepMillis < SWEEP_INTERVAL_MS) return;
+        lastSweepMillis = latestPacketTimeMillis;
 
         for (Connection conn : activeConnections) {
             // Cheap byte-count check first; the address check only runs for the
@@ -81,6 +86,7 @@ public class DataExfiltrationDetector implements RuleEngine {
         synchronized (alertedConnections) {
             alertedConnections.clear();
         }
-        lastSweepNanos = Long.MIN_VALUE;
+        latestPacketTimeMillis = 0L;
+        lastSweepMillis = Long.MIN_VALUE;
     }
 }

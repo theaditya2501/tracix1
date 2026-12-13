@@ -183,4 +183,17 @@ class ExportServiceTest {
         assertTrue(content.contains("10.0.0.99"));
         assertTrue(content.contains("HIGH"));
     }
+
+    @Test
+    @DisplayName("CSV export neutralizes formula injection prefixes while preserving plain '-'")
+    void testCsvFormulaInjection() {
+        assertEquals("'=cmd|'/C calc'!A0", ExportService.escapeCsv("=cmd|'/C calc'!A0"));
+        assertEquals("'+1+1", ExportService.escapeCsv("+1+1"));
+        assertEquals("'-1+1", ExportService.escapeCsv("-1+1"));
+        assertEquals("'@SUM(1+1)", ExportService.escapeCsv("@SUM(1+1)"));
+        assertEquals("'\t1+1", ExportService.escapeCsv("\t1+1"));
+        assertEquals("'\r1+1", ExportService.escapeCsv("\r1+1"));
+        assertEquals("-", ExportService.escapeCsv("-"));
+        assertEquals("normal.host", ExportService.escapeCsv("normal.host"));
+    }
 }

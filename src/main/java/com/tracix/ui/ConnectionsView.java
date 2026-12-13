@@ -229,7 +229,7 @@ public class ConnectionsView {
 
         // Styling
         table.setStyle("-fx-background-color: #070707; -fx-border-color: rgba(255, 255, 255, 0.06); -fx-border-radius: 12px; -fx-background-radius: 12px;");
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+        table.setColumnResizePolicy(TableView.UNCONSTRAINED_RESIZE_POLICY);
         table.getColumns().forEach(col -> col.setStyle("-fx-text-fill: #94A3B8; -fx-font-weight: bold; -fx-font-size: 11px;"));
 
         // Header controls

@@ -22,6 +22,8 @@ public class BaselineAnomalyDetector implements RuleEngine {
     private static final double SPIKE_RATIO = 5.0;        // 5x baseline spike
     private static final long MIN_SPIKE_BYTES = 5_242_880; // 5 MB transferred rapidly
 
+    private volatile long latestPacketTime = 0L;
+
     public BaselineAnomalyDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
     }
@@ -31,21 +33,28 @@ public class BaselineAnomalyDetector implements RuleEngine {
         if (packet == null || packet.getSource() == null || packet.getSource().equals("-")) return;
 
         String srcIp = packet.getSource();
+        String dstIp = packet.getDestination();
         int bytes = packet.getLength();
         long now = packet.getTimestamp() != null ? packet.getTimestamp().toEpochMilli() : System.currentTimeMillis();
+        if (now > latestPacketTime) latestPacketTime = now;
 
-        if (trackers.size() >= MAX_TRACKERS && !trackers.containsKey(srcIp)) {
-            // Evict inactive host trackers older than 60 seconds
+        boolean srcLocal = com.tracix.utils.NetworkUtils.isLocalIp(srcIp);
+        boolean dstLocal = dstIp != null && com.tracix.utils.NetworkUtils.isLocalIp(dstIp);
+        // Track uploads from local hosts and downloads to local hosts separately.
+        String hostIp = srcLocal ? srcIp : (dstLocal ? dstIp : srcIp);
+        boolean isUpload = srcLocal && !dstLocal;
+
+        if (trackers.size() >= MAX_TRACKERS && !trackers.containsKey(hostIp)) {
+            long refTime = latestPacketTime > 0 ? latestPacketTime : now;
             Iterator<Map.Entry<String, HostTrafficTracker>> it = trackers.entrySet().iterator();
             int toRemove = 50;
             while (it.hasNext() && toRemove > 0) {
                 Map.Entry<String, HostTrafficTracker> entry = it.next();
-                if (now - entry.getValue().windowStart > 60_000) {
+                if (refTime - entry.getValue().windowStart > 60_000) {
                     it.remove();
                     toRemove--;
                 }
             }
-            // Fallback: if still full, remove oldest
             if (trackers.size() >= MAX_TRACKERS) {
                 Iterator<String> keyIt = trackers.keySet().iterator();
                 int removeFallback = 25;
@@ -57,46 +66,52 @@ public class BaselineAnomalyDetector implements RuleEngine {
             }
         }
 
-        HostTrafficTracker tracker = trackers.computeIfAbsent(srcIp, k -> new HostTrafficTracker(now));
+        HostTrafficTracker tracker = trackers.computeIfAbsent(hostIp, k -> new HostTrafficTracker(now));
 
         synchronized (tracker) {
-            tracker.windowBytes += bytes;
-            tracker.totalBytes += bytes;
+            if (isUpload) {
+                tracker.windowUploadBytes += bytes;
+                tracker.totalUploadBytes += bytes;
+            } else {
+                tracker.windowDownloadBytes += bytes;
+                tracker.totalDownloadBytes += bytes;
+            }
 
             long elapsed = now - tracker.windowStart;
             if (elapsed >= WINDOW_MS) {
-                double currentRateBps = (tracker.windowBytes * 1000.0) / elapsed;
+                double currentUploadRateBps = (tracker.windowUploadBytes * 1000.0) / elapsed;
 
-                // Check for baseline volume anomaly spike
-                if (tracker.hasBaseline && tracker.windowBytes >= MIN_SPIKE_BYTES) {
-                    double ratio = currentRateBps / Math.max(10_000.0, tracker.baselineRateBps);
+                // Only report uploads from local hosts as potential data exfiltration
+                if (srcLocal && tracker.hasBaseline && tracker.windowUploadBytes >= MIN_SPIKE_BYTES) {
+                    double ratio = currentUploadRateBps / Math.max(10_000.0, tracker.baselineUploadRateBps);
                     if (ratio >= SPIKE_RATIO && !tracker.alertedThisSpike) {
                         tracker.alertedThisSpike = true;
-                        String correlationKey = "TRAFFIC_SPIKE:" + srcIp;
+                        String correlationKey = "TRAFFIC_SPIKE:" + hostIp;
                         threatEngine.addThreat(new Threat(
                                 ThreatType.DATA_EXFILTRATION,
                                 ThreatLevel.HIGH,
-                                srcIp,
-                                String.format("Unusual Traffic Spike Detected: Host %s transmitting at %.2f MB/s (Baseline: %.2f KB/s - %.1fx increase, %d MB in 10s)",
-                                        srcIp, currentRateBps / (1024 * 1024), tracker.baselineRateBps / 1024, ratio, tracker.windowBytes / (1024 * 1024)),
-                                "Investigate active outbound sessions on " + srcIp + " and verify data transfer destination.",
+                                hostIp,
+                                String.format("Unusual Outbound Upload Spike Detected: Host %s uploading at %.2f MB/s (Baseline: %.2f KB/s - %.1fx increase, %d MB in 10s)",
+                                        hostIp, currentUploadRateBps / (1024 * 1024), tracker.baselineUploadRateBps / 1024, ratio, tracker.windowUploadBytes / (1024 * 1024)),
+                                "Investigate active outbound sessions on " + hostIp + " and verify data transfer destination.",
                                 correlationKey,
                                 packet
                         ));
-                        logger.warn("Traffic baseline anomaly for host {}: current={}/s, baseline={}/s",
-                                srcIp, (long) currentRateBps, (long) tracker.baselineRateBps);
+                        logger.warn("Traffic baseline anomaly for host {}: upload={}/s, baseline={}/s",
+                                hostIp, (long) currentUploadRateBps, (long) tracker.baselineUploadRateBps);
                     }
                 }
 
-                // Update moving average baseline
+                // Update moving average upload baseline
                 if (!tracker.hasBaseline) {
-                    tracker.baselineRateBps = currentRateBps;
+                    tracker.baselineUploadRateBps = currentUploadRateBps;
                     tracker.hasBaseline = true;
                 } else {
-                    tracker.baselineRateBps = (tracker.baselineRateBps * 0.75) + (currentRateBps * 0.25);
+                    tracker.baselineUploadRateBps = (tracker.baselineUploadRateBps * 0.75) + (currentUploadRateBps * 0.25);
                 }
 
-                tracker.windowBytes = 0;
+                tracker.windowUploadBytes = 0;
+                tracker.windowDownloadBytes = 0;
                 tracker.windowStart = now;
                 tracker.alertedThisSpike = false;
             }
@@ -105,13 +120,16 @@ public class BaselineAnomalyDetector implements RuleEngine {
 
     public void clear() {
         trackers.clear();
+        latestPacketTime = 0L;
     }
 
     private static class HostTrafficTracker {
         long windowStart;
-        long windowBytes = 0;
-        long totalBytes = 0;
-        double baselineRateBps = 50_000; // 50 KB/s initial default baseline
+        long windowUploadBytes = 0;
+        long windowDownloadBytes = 0;
+        long totalUploadBytes = 0;
+        long totalDownloadBytes = 0;
+        double baselineUploadRateBps = 50_000; // 50 KB/s initial default baseline
         boolean hasBaseline = false;
         boolean alertedThisSpike = false;
 

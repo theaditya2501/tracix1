@@ -19,8 +19,12 @@ public class HostManager {
     private final ConcurrentHashMap<String, HostStat> hosts = new ConcurrentHashMap<>();
     private final OSIdentifier osIdentifier = new OSIdentifier();
 
+    private record MacBinding(String ip, long lastEvidenceMillis) {}
+    private static final long MAC_MERGE_EXPIRY_MS = 30 * 60 * 1000L; // 30 minutes
+
     // Item 6: O(1) MAC to IP mapping index for instantaneous host correlation
-    private final ConcurrentHashMap<String, String> macToPrimaryIp = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, MacBinding> macToPrimaryIp = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> verifiedIpMacEvidence = new ConcurrentHashMap<>();
     private final AtomicLong processedPackets = new AtomicLong();
     private final AtomicLong deviceAttributedPackets = new AtomicLong();
     private volatile String gatewayIp;
@@ -49,6 +53,8 @@ public class HostManager {
             enforceHostCapacity();
         }
 
+        boolean hasArpOrDhcp = hasArpOrDhcpEvidence(packet, protocol);
+
         if (sourceIsDevice) {
             HostStat srcHost = hosts.computeIfAbsent(srcIp, ip -> {
                 logger.debug("Discovered new local device: {}", ip);
@@ -57,7 +63,8 @@ public class HostManager {
             srcHost.addUpload(bytes, protocol, packetTime);
             osIdentifier.processPacket(packet, srcHost);
             applyAuthoritativeIdentity(srcHost);
-            correlateHostByMac(srcHost);
+            recordVerifiedMacIfEligible(srcHost, hasArpOrDhcp, packetTime);
+            correlateHostByMac(srcHost, packetTime);
         }
         if (destinationIsDevice) {
             HostStat dstHost = hosts.computeIfAbsent(dstIp, ip -> {
@@ -67,7 +74,8 @@ public class HostManager {
             dstHost.addDownload(bytes, protocol, packetTime);
             osIdentifier.processPacket(packet, dstHost);
             applyAuthoritativeIdentity(dstHost);
-            correlateHostByMac(dstHost);
+            recordVerifiedMacIfEligible(dstHost, hasArpOrDhcp, packetTime);
+            correlateHostByMac(dstHost, packetTime);
         }
     }
 
@@ -104,15 +112,43 @@ public class HostManager {
         }
     }
 
+    private static boolean hasArpOrDhcpEvidence(CapturedPacket packet, String protocol) {
+        if ("ARP".equalsIgnoreCase(protocol) || "DHCP".equalsIgnoreCase(protocol)) return true;
+        String sp = packet.getSourcePort();
+        String dp = packet.getDestinationPort();
+        if ("67".equals(sp) || "68".equals(sp) || "67".equals(dp) || "68".equals(dp)) return true;
+        org.pcap4j.packet.Packet raw = packet.getRawPacket();
+        return raw != null && raw.contains(org.pcap4j.packet.ArpPacket.class);
+    }
+
+    private void recordVerifiedMacIfEligible(HostStat host, boolean hasArpOrDhcp, long packetTime) {
+        if (host == null || !hasArpOrDhcp) return;
+        if (!com.tracix.utils.NetworkUtils.isLocalIp(host.getIp())) return;
+        String mac = host.getMacAddress();
+        if (mac == null || mac.equals("-") || mac.isEmpty()) return;
+        verifiedIpMacEvidence.put(host.getIp() + "|" + mac.toUpperCase(Locale.ROOT), packetTime);
+    }
+
     // Item 6: O(1) lookup plus canonical record merge. A device with IPv4,
     // global IPv6 and link-local IPv6 addresses is exposed as one HostStat.
-    private synchronized HostStat correlateHostByMac(HostStat currentHost) {
+    private synchronized HostStat correlateHostByMac(HostStat currentHost, long packetTime) {
+        if (!com.tracix.utils.NetworkUtils.isLocalIp(currentHost.getIp())) return currentHost;
         String mac = currentHost.getMacAddress();
         if (mac == null || mac.equals("-") || mac.isEmpty()) return currentHost;
 
         String cleanMac = mac.toUpperCase(Locale.ROOT);
-        String primaryIp = macToPrimaryIp.putIfAbsent(cleanMac, currentHost.getIp());
+        Long evidenceTime = verifiedIpMacEvidence.get(currentHost.getIp() + "|" + cleanMac);
+        if (evidenceTime == null || (packetTime - evidenceTime) > MAC_MERGE_EXPIRY_MS) {
+            return currentHost;
+        }
 
+        MacBinding existing = macToPrimaryIp.get(cleanMac);
+        if (existing == null || (packetTime - existing.lastEvidenceMillis()) > MAC_MERGE_EXPIRY_MS) {
+            macToPrimaryIp.put(cleanMac, new MacBinding(currentHost.getIp(), packetTime));
+            return currentHost;
+        }
+
+        String primaryIp = existing.ip();
         if (primaryIp != null && !primaryIp.equals(currentHost.getIp())) {
             HostStat counterpart = hosts.get(primaryIp);
             if (counterpart != null && counterpart != currentHost) {
@@ -130,10 +166,11 @@ public class HostManager {
                     hosts.put(address, canonical);
                 }
                 hosts.put(currentHost.getIp(), canonical);
-                macToPrimaryIp.put(cleanMac, canonical.getIp());
+                macToPrimaryIp.put(cleanMac, new MacBinding(canonical.getIp(), packetTime));
                 return canonical;
             }
         }
+        macToPrimaryIp.put(cleanMac, new MacBinding(primaryIp, packetTime));
         return currentHost;
     }
 
@@ -215,6 +252,7 @@ public class HostManager {
     public void clear() {
         hosts.clear();
         macToPrimaryIp.clear();
+        verifiedIpMacEvidence.clear();
         processedPackets.set(0);
         deviceAttributedPackets.set(0);
         gatewayIp = null;

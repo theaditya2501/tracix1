@@ -1,11 +1,11 @@
 package com.tracix.service;
 
 import org.pcap4j.core.PcapHandle;
-import org.pcap4j.core.PcapPacket;
 import org.pcap4j.core.Pcaps;
 import org.pcap4j.packet.Packet;
 
 import java.io.File;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.function.BiConsumer;
@@ -21,8 +21,8 @@ public final class PcapReplayService {
         try (PcapHandle handle = Pcaps.openOffline(file.getAbsolutePath())) {
             Packet packet;
             while ((packet = handle.getNextPacket()) != null) {
-                Instant timestamp = packet instanceof PcapPacket captured
-                        ? captured.getTimestamp() : Instant.now();
+                Timestamp ts = handle.getTimestamp();
+                Instant timestamp = ts != null ? ts.toInstant() : Instant.now();
                 consumer.accept(packet, timestamp);
                 count++;
             }

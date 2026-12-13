@@ -23,6 +23,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -36,7 +37,7 @@ public class ExportService {
     /**
      * Item 28: Export raw captured packets to standard PCAP format.
      */
-    public static void exportToPcap(String filePath, List<CapturedPacket> packets) {
+    public static void exportToPcap(String filePath, List<CapturedPacket> packets) throws IOException {
         if (packets == null || packets.isEmpty()) {
             logger.warn("PCAP export skipped: packet list is empty.");
             return;
@@ -46,19 +47,28 @@ public class ExportService {
         PcapDumper dumper = null;
 
         try {
-            deadHandle = Pcaps.openDead(DataLinkType.EN10MB, 65536);
+            DataLinkType linkType = DataLinkType.EN10MB;
+            for (CapturedPacket cp : packets) {
+                if (cp != null && cp.getDataLinkType() != null) {
+                    linkType = cp.getDataLinkType();
+                    break;
+                }
+            }
+            deadHandle = Pcaps.openDead(linkType, 65536);
             dumper = deadHandle.dumpOpen(filePath);
 
             for (CapturedPacket capturedPacket : packets) {
                 if (capturedPacket.getRawPacket() != null) {
                     Instant timestamp = capturedPacket.getTimestamp() != null ? capturedPacket.getTimestamp() : Instant.now();
-                    dumper.dump(capturedPacket.getRawPacket(), timestamp);
+                    dumper.dump(capturedPacket.getRawPacket(), Timestamp.from(timestamp));
                 }
             }
 
             logger.info("Successfully exported {} packets to {}", packets.size(), filePath);
         } catch (Exception e) {
             logger.error("Failed to export PCAP to {}: {}", filePath, e.getMessage(), e);
+            if (e instanceof IOException io) throw io;
+            throw new IOException("Failed to export PCAP: " + e.getMessage(), e);
         } finally {
             if (dumper != null) {
                 try { dumper.close(); } catch (Exception ignored) {}
@@ -308,9 +318,16 @@ public class ExportService {
         }
     }
 
-    private static String escapeCsv(String val) {
+    static String escapeCsv(String val) {
         if (val == null) return "";
-        return val.replace("\"", "\"\"");
+        String sanitized = val;
+        if (!sanitized.isEmpty() && !"-".equals(sanitized)) {
+            char first = sanitized.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+                sanitized = "'" + sanitized;
+            }
+        }
+        return sanitized.replace("\"", "\"\"");
     }
 
     private static String escapeHtml(String val) {
