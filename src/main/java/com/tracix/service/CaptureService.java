@@ -21,6 +21,18 @@ public class CaptureService {
     private final java.util.concurrent.atomic.AtomicBoolean handleClosed = new java.util.concurrent.atomic.AtomicBoolean(true);
     private final java.util.concurrent.atomic.AtomicLong nativeDroppedPackets = new java.util.concurrent.atomic.AtomicLong(0);
     private final java.util.concurrent.atomic.AtomicLong pausedDiscarded = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final int MAX_CONSECUTIVE_READ_ERRORS = 50;
+    // Most recent pause window, by capture time. pausedUntil == null while paused.
+    private volatile java.time.Instant pausedFrom;
+    private volatile java.time.Instant pausedUntil;
+
+    /** True when a packet captured at {@code timestamp} falls inside the pause window. */
+    boolean isInPausedInterval(java.time.Instant timestamp) {
+        java.time.Instant from = pausedFrom;
+        if (from == null || timestamp == null || timestamp.isBefore(from)) return false;
+        java.time.Instant until = pausedUntil;
+        return until == null || timestamp.isBefore(until);
+    }
     private PcapHandle handle;
     private Thread captureThread;
     private CaptureMode captureMode = CaptureMode.STANDARD; // Item 8
@@ -87,6 +99,8 @@ public class CaptureService {
         paused = false;
         nativeDroppedPackets.set(0);
         pausedDiscarded.set(0);
+        pausedFrom = null;
+        pausedUntil = null;
         handleClosed.set(false);
 
         captureThread = new Thread(() -> {
@@ -193,21 +207,33 @@ public class CaptureService {
             String devDesc = selectedDevice.getDescription() != null ? selectedDevice.getDescription() : selectedDevice.getName();
             logger.info("Capture started on '{}' [{}] in Mode: {}", devDesc, selectedDevice.getName(), captureMode);
 
+            int consecutiveReadErrors = 0;
             while (capturing && handle != null && handle.isOpen()) {
                 Packet packet;
                 try {
                     packet = handle.getNextPacket();
+                    consecutiveReadErrors = 0;
+                } catch (org.pcap4j.core.NotOpenException closed) {
+                    break; // handle closed: normal shutdown path
                 } catch (Exception e) {
                     if (!capturing) break; // Clean shutdown
-                    logger.debug("Packet read exception during capture: {}", e.getMessage());
-                    break;
+                    // One bad read must not silently end the whole capture.
+                    if (++consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                        throw new IllegalStateException("Packet capture failed repeatedly: " + e.getMessage(), e);
+                    }
+                    logger.debug("Packet read exception during capture (continuing): {}", e.getMessage());
+                    continue;
                 }
 
-                if (packet != null && paused && capturing) {
+                if (packet == null || !capturing) continue;
+                java.time.Instant timestamp = packet instanceof org.pcap4j.core.PcapPacket captured
+                        ? captured.getTimestamp() : java.time.Instant.now();
+                // Pause is judged by when the packet was captured, not when it is
+                // read: the driver hands packets over in batches, so packets
+                // captured just before Pause can be read just after it.
+                if (isInPausedInterval(timestamp)) {
                     pausedDiscarded.incrementAndGet();
-                } else if (packet != null && capturing) {
-                    java.time.Instant timestamp = packet instanceof org.pcap4j.core.PcapPacket captured
-                            ? captured.getTimestamp() : java.time.Instant.now();
+                } else {
                     listener.onPacketCaptured(packet, timestamp);
                 }
             }
@@ -284,11 +310,14 @@ public class CaptureService {
     }
 
     public void pauseCapture() {
+        pausedFrom = java.time.Instant.now();
+        pausedUntil = null;
         paused = true;
         logger.debug("Capture paused.");
     }
 
     public void resumeCapture() {
+        pausedUntil = java.time.Instant.now();
         paused = false;
         logger.debug("Capture resumed.");
     }

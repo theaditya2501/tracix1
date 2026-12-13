@@ -166,4 +166,50 @@ class PacketParserTest {
         assertNotNull(PacketParser.getInfo(pkt));
         assertTrue(PacketParser.getInfo(pkt).contains("53"));
     }
+
+    private Packet tcpWithPayload(int srcPort, int dstPort, byte[] payload) throws Exception {
+        Inet4Address src = (Inet4Address) InetAddress.getByName("192.168.0.131");
+        Inet4Address dst = (Inet4Address) InetAddress.getByName("192.168.0.1");
+        TcpPacket.Builder tcp = new TcpPacket.Builder()
+                .srcPort(TcpPort.getInstance((short) srcPort)).dstPort(TcpPort.getInstance((short) dstPort))
+                .srcAddr(src).dstAddr(dst).sequenceNumber(1).ack(true).psh(true).window((short) 1024)
+                .correctChecksumAtBuild(false).correctLengthAtBuild(true)
+                .payloadBuilder(new UnknownPacket.Builder().rawData(payload));
+        return new IpV4Packet.Builder().version(IpVersion.IPV4).tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .ttl((byte) 64).protocol(IpNumber.TCP).srcAddr(src).dstAddr(dst)
+                .correctChecksumAtBuild(false).correctLengthAtBuild(true).payloadBuilder(tcp).build();
+    }
+
+    private static byte[] clientHello(String sni) {
+        byte[] host = sni.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        java.io.ByteArrayOutputStream ext = new java.io.ByteArrayOutputStream();
+        int listLen = host.length + 3;
+        ext.write(0); ext.write(0); ext.write((listLen + 2) >> 8); ext.write(listLen + 2);
+        ext.write(listLen >> 8); ext.write(listLen); ext.write(0); ext.write(host.length >> 8); ext.write(host.length);
+        ext.writeBytes(host);
+        byte[] extensions = ext.toByteArray();
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        body.write(3); body.write(3); body.writeBytes(new byte[32]); body.write(0);
+        body.write(0); body.write(2); body.write(0x13); body.write(0x01); body.write(1); body.write(0);
+        body.write(extensions.length >> 8); body.write(extensions.length); body.writeBytes(extensions);
+        byte[] b = body.toByteArray();
+        java.io.ByteArrayOutputStream rec = new java.io.ByteArrayOutputStream();
+        rec.write(22); rec.write(3); rec.write(1); rec.write((b.length + 4) >> 8); rec.write(b.length + 4);
+        rec.write(1); rec.write(0); rec.write(b.length >> 8); rec.write(b.length); rec.writeBytes(b);
+        return rec.toByteArray();
+    }
+
+    @Test
+    @DisplayName("TLS is recognised from the record header on any port, with its SNI")
+    void detectsTlsOnNonStandardPorts() throws Exception {
+        for (int port : new int[]{8443, 80, 5001}) {
+            Packet p = tcpWithPayload(50100, port, clientHello("example.com"));
+            assertEquals("TLS", PacketParser.getProtocol(p), "port " + port);
+            assertTrue(PacketParser.getInfo(p).contains("TLS ClientHello: example.com"), PacketParser.getInfo(p));
+        }
+        Packet http = tcpWithPayload(50100, 80, "GET / HTTP/1.1\r\nHost: router.lan\r\n\r\n".getBytes());
+        assertEquals("HTTP", PacketParser.getProtocol(http));
+        assertTrue(PacketParser.getInfo(http).contains("HTTP Host: router.lan"));
+        assertEquals("TCP", PacketParser.getProtocol(tcpWithPayload(50100, 9000, new byte[]{1, 2, 3, 4, 5, 6})));
+    }
 }

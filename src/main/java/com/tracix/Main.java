@@ -19,6 +19,8 @@ public class Main extends Application {
             e.consume(); // Prevent default close — we handle it ourselves
             shutdownAndExit();
         });
+        // Any label/cell JavaFX has to cut short with "…" shows its full text on hover.
+        com.tracix.ui.TextOverflowTooltips.installGlobally();
         // The StartupManager handles Splash -> Interface Selection -> Dashboard
         startupManager = new StartupManager(stage);
         startupManager.start();

@@ -40,10 +40,20 @@ public final class DeviceAliasStore {
         }
     }
 
+    /** Hex digits of a MAC, upper-cased (runs per packet, so no regex). */
+    static String normalizeMac(String mac) {
+        StringBuilder out = new StringBuilder(12);
+        for (int i = 0; i < mac.length(); i++) {
+            char c = mac.charAt(i);
+            if (Character.digit(c, 16) >= 0) out.append(Character.toUpperCase(c));
+        }
+        return out.toString();
+    }
+
     private static String identity(HostStat host) {
         String mac = host.getMacAddress();
         return mac != null && !mac.isBlank() && !"-".equals(mac)
-                ? "mac:" + mac.replaceAll("[^0-9A-Fa-f]", "").toUpperCase()
+                ? "mac:" + normalizeMac(mac)
                 : "ip:" + host.getIp();
     }
 

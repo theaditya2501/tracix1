@@ -15,7 +15,11 @@ public class BeaconDetector implements RuleEngine {
     private static final int MAX_ALERTED_CONNECTIONS = 500;
     private final Set<String> alertedConnections = new LinkedHashSet<>();
 
-    private long packetCounter = 0;
+    // Beaconing needs a connection alive for > 60 s, so sweeping the
+    // connection table every 2 s loses nothing and keeps per-packet cost flat
+    // regardless of how many connections are open.
+    static final long SWEEP_INTERVAL_NANOS = 2_000_000_000L;
+    private long lastSweepNanos = Long.MIN_VALUE;
 
     public BeaconDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -25,11 +29,14 @@ public class BeaconDetector implements RuleEngine {
     public void processPacket(CapturedPacket packet, List<Connection> activeConnections) {
         if (activeConnections == null || activeConnections.isEmpty()) return;
 
-        packetCounter++;
-        // Beaconing evaluates connections alive for > 60 seconds; check every 50 packets to minimize loop overhead
-        if (packetCounter % 50 != 0) return;
+        long now = System.nanoTime();
+        if (lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < SWEEP_INTERVAL_NANOS) return;
+        lastSweepNanos = now;
 
         for (Connection conn : activeConnections) {
+            // Cheap numeric test first: long-lived, few packets, low bandwidth.
+            if (conn.getDurationSeconds() <= 60 || conn.getPacketCount() >= 20 || conn.getTotalBytes() >= 5000) continue;
+
             String dstIp = conn.getDestinationIp();
             String srcIp = conn.getSourceIp();
 
@@ -37,8 +44,7 @@ public class BeaconDetector implements RuleEngine {
             if (isMulticastOrBroadcast(dstIp) || isMulticastOrBroadcast(srcIp)) continue;
             if (isDiscoveryPort(conn.getDestinationPort()) || isDiscoveryPort(conn.getSourcePort())) continue;
 
-            // If connection has been alive for > 60 seconds with few packets and low bandwidth
-            if (conn.getDurationSeconds() > 60 && conn.getPacketCount() < 20 && conn.getTotalBytes() < 5000) {
+            {
                 String key = srcIp + "->" + dstIp;
                 synchronized (alertedConnections) {
                     if (!alertedConnections.contains(key)) {
@@ -77,7 +83,7 @@ public class BeaconDetector implements RuleEngine {
         synchronized (alertedConnections) {
             alertedConnections.clear();
         }
-        packetCounter = 0;
+        lastSweepNanos = Long.MIN_VALUE;
     }
 
     public static boolean isMulticastOrBroadcast(String ip) {

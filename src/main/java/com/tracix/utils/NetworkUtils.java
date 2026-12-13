@@ -127,23 +127,68 @@ public final class NetworkUtils {
     /** Returns true only when the address is assigned to this machine. */
     public static boolean isLocalInterfaceAddress(String ip) {
         if (ip == null || ip.isBlank() || "-".equals(ip)) return false;
-        String candidate = ip.split("%", 2)[0];
-        try {
-            for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!networkInterface.isUp()) continue;
-                for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
-                    if (candidate.equalsIgnoreCase(address.getHostAddress().split("%", 2)[0])) return true;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return false;
+        String candidate = ip.split("%", 2)[0].toLowerCase(Locale.ROOT);
+        return getLocalInterfaceAddresses().contains(candidate);
     }
 
+    // Enumerating adapters costs milliseconds on Windows and this check runs
+    // for every packet, so the address set is cached and refreshed periodically.
+    private static final long LOCAL_ADDRESS_CACHE_MS = 5_000;
+    private static volatile long localAddressCacheTime;
+    private static volatile java.util.Set<String> localAddresses = java.util.Set.of();
+
+    private static java.util.Set<String> getLocalInterfaceAddresses() {
+        long now = System.currentTimeMillis();
+        if (now - localAddressCacheTime < LOCAL_ADDRESS_CACHE_MS) return localAddresses;
+        synchronized (NetworkUtils.class) {
+            if (now - localAddressCacheTime < LOCAL_ADDRESS_CACHE_MS) return localAddresses;
+            java.util.Set<String> fresh = new java.util.HashSet<>();
+            try {
+                for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (!networkInterface.isUp()) continue;
+                    for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
+                        fresh.add(address.getHostAddress().split("%", 2)[0].toLowerCase(Locale.ROOT));
+                    }
+                }
+                localAddresses = java.util.Set.copyOf(fresh);
+            } catch (Exception ignored) {
+                // keep the previous set
+            }
+            localAddressCacheTime = System.currentTimeMillis();
+            return localAddresses;
+        }
+    }
+
+    // isLocalIp runs many times per packet across analytics and detectors, and
+    // the same few thousand addresses repeat constantly. Memoise subnet
+    // membership; the memo is dropped whenever the subnet list is refreshed.
+    private static final int SUBNET_MEMO_LIMIT = 8_192;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> subnetMemo = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile List<LocalSubnet> subnetMemoSource = List.of();
+
     private static boolean isOnDirectlyConnectedSubnet(String ip) {
+        List<LocalSubnet> subnets = getLocalSubnets();
+        if (subnets != subnetMemoSource) {
+            subnetMemo.clear();
+            subnetMemoSource = subnets;
+        }
+        Boolean known = subnetMemo.get(ip);
+        if (known != null) return known;
+
+        boolean onSubnet = computeOnSubnet(ip, subnets);
+        if (subnetMemo.size() >= SUBNET_MEMO_LIMIT) subnetMemo.clear();
+        subnetMemo.put(ip, onSubnet);
+        return onSubnet;
+    }
+
+    private static boolean computeOnSubnet(String ip, List<LocalSubnet> subnets) {
+        String literal = ip.split("%", 2)[0];
+        // Only parse IP literals: InetAddress.getByName on anything else
+        // (a hostname, a MAC) would trigger a blocking DNS lookup.
+        if (!isIpLiteral(literal)) return false;
         try {
-            InetAddress candidate = InetAddress.getByName(ip.split("%", 2)[0]);
-            for (LocalSubnet subnet : getLocalSubnets()) {
+            InetAddress candidate = InetAddress.getByName(literal);
+            for (LocalSubnet subnet : subnets) {
                 if (samePrefix(candidate.getAddress(), subnet.address(), subnet.prefixLength())) {
                     return true;
                 }
@@ -153,13 +198,39 @@ public final class NetworkUtils {
         return false;
     }
 
+    static boolean isIpLiteral(String s) {
+        if (s == null || s.isEmpty()) return false;
+        if (s.indexOf(':') >= 0) {
+            // IPv6: hex digits, colons, optional embedded IPv4 dots; a MAC has exactly 5 colons and no "::"
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (!(Character.digit(c, 16) >= 0 || c == ':' || c == '.')) return false;
+            }
+            long colons = s.chars().filter(c -> c == ':').count();
+            return s.contains("::") || colons == 7 || (colons == 6 && s.indexOf('.') > 0);
+        }
+        int dots = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '.') dots++;
+            else if (c < '0' || c > '9') return false;
+        }
+        return dots == 3;
+    }
+
+    // An empty result (offline, adapter changing) is retried sooner, but still
+    // cached: re-enumerating adapters on every call stalls packet processing.
+    private static long subnetCacheTtl() {
+        return localSubnets.isEmpty() ? 3_000 : SUBNET_CACHE_MS;
+    }
+
     private static List<LocalSubnet> getLocalSubnets() {
         long now = System.currentTimeMillis();
-        if (now - subnetCacheTime < SUBNET_CACHE_MS && !localSubnets.isEmpty()) {
+        if (now - subnetCacheTime < subnetCacheTtl()) {
             return localSubnets;
         }
         synchronized (NetworkUtils.class) {
-            if (now - subnetCacheTime < SUBNET_CACHE_MS && !localSubnets.isEmpty()) {
+            if (now - subnetCacheTime < subnetCacheTtl()) {
                 return localSubnets;
             }
             List<LocalSubnet> discovered = new ArrayList<>();

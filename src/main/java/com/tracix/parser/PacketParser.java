@@ -7,6 +7,18 @@ import org.pcap4j.packet.*;
 
 public class PacketParser {
 
+    /**
+     * True when the TCP payload starts with a TLS record header: content type
+     * 20-23 (change_cipher_spec, alert, handshake, application_data) followed by
+     * protocol version 3.0-3.4. Plain-text protocols never start with these bytes.
+     */
+    static boolean looksLikeTlsRecord(TcpPacket tcp) {
+        if (tcp == null || tcp.getPayload() == null || tcp.getPayload().length() < 5) return false;
+        byte[] data = tcp.getPayload().getRawData();
+        int type = data[0] & 0xFF;
+        return type >= 20 && type <= 23 && data[1] == 3 && (data[2] & 0xFF) <= 4;
+    }
+
     public static String getProtocol(Packet packet) {
         if (packet == null) return "Unknown";
 
@@ -38,8 +50,11 @@ public class PacketParser {
                 int srcPort = tcp.getHeader().getSrcPort().valueAsInt();
                 int dstPort = tcp.getHeader().getDstPort().valueAsInt();
 
-                if (srcPort == 80 || dstPort == 80) return "HTTP";
                 if (srcPort == 443 || dstPort == 443) return "HTTPS";
+                // TLS on any other port (8443, 853, custom services, even 80) is
+                // recognised from its record header rather than the port number.
+                if (looksLikeTlsRecord(tcp)) return "TLS";
+                if (srcPort == 80 || dstPort == 80) return "HTTP";
                 if (srcPort == 22 || dstPort == 22) return "SSH";
                 if (srcPort == 445 || dstPort == 445) return "SMB";
                 if (srcPort == 3389 || dstPort == 3389) return "RDP";
@@ -176,6 +191,7 @@ public class PacketParser {
 
         switch (protocol) {
             case "HTTPS":
+            case "TLS":
             case "TCP": {
                 if (packet.contains(TcpPacket.class)) {
                     TcpPacket tcp = packet.get(TcpPacket.class);
@@ -193,7 +209,7 @@ public class PacketParser {
                         }
                     }
                 }
-                if ("HTTPS".equals(protocol)) {
+                if ("HTTPS".equals(protocol) || "TLS".equals(protocol)) {
                     return getSourcePort(packet) + " → " + getDestinationPort(packet) + " [TLS Encrypted Application Data]";
                 }
                 return getSourcePort(packet) + " → " + getDestinationPort(packet) + " [" + getTcpFlags(packet) + "]";

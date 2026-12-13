@@ -66,12 +66,24 @@ public class PortScanDetector implements RuleEngine {
             }
         }
 
-        // Cleanup old trackers to save memory (bound to 500)
+        // Expire old trackers at most once a second. Running this on every packet
+        // once 500 pairs were tracked scanned (and allocated an entry for) every
+        // tracker per packet, which dominated CPU and GC under heavy traffic.
         if (trackers.size() > 500) {
-            long now = System.currentTimeMillis();
-            trackers.entrySet().removeIf(entry -> now - entry.getValue().startTime > TIME_WINDOW_MS);
+            long nowMillis = System.currentTimeMillis();
+            if (nowMillis - lastCleanupMillis >= 1_000) {
+                lastCleanupMillis = nowMillis;
+                trackers.values().removeIf(tracker -> nowMillis - tracker.startTime > TIME_WINDOW_MS);
+                // Hard bound: pairs that have only touched one port can't be a scan yet.
+                if (trackers.size() > MAX_TRACKERS) {
+                    trackers.values().removeIf(tracker -> tracker.ports.size() <= 1 && !tracker.alerted);
+                }
+            }
         }
     }
+
+    private static final int MAX_TRACKERS = 20_000;
+    private long lastCleanupMillis;
 
     public void clear() {
         trackers.clear();

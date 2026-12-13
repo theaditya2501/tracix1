@@ -145,22 +145,20 @@ public class SettingsDialog {
         ChoiceBox<String> limitChoice = new ChoiceBox<>();
         limitChoice.getItems().addAll(
                 "Unlimited (All Captured Packets)",
-                "1,000 packets (Minimal Memory)",
-                "5,000 packets",
-                "10,000 packets (Recommended)",
-                "25,000 packets",
-                "50,000 packets (High Throughput)"
+                "10,000 packets (Minimal Memory)",
+                "50,000 packets",
+                "100,000 packets (Recommended)",
+                "250,000 packets (High Throughput)"
         );
         int curLimit = ConfigLoader.getMaxPacketsInUi();
         if (curLimit <= 0) limitChoice.setValue("Unlimited (All Captured Packets)");
-        else if (curLimit <= 1000) limitChoice.setValue("1,000 packets (Minimal Memory)");
-        else if (curLimit <= 5000) limitChoice.setValue("5,000 packets");
-        else if (curLimit <= 10000) limitChoice.setValue("10,000 packets (Recommended)");
-        else if (curLimit <= 25000) limitChoice.setValue("25,000 packets");
-        else limitChoice.setValue("50,000 packets (High Throughput)");
+        else if (curLimit <= 10000) limitChoice.setValue("10,000 packets (Minimal Memory)");
+        else if (curLimit <= 50000) limitChoice.setValue("50,000 packets");
+        else if (curLimit <= 100000) limitChoice.setValue("100,000 packets (Recommended)");
+        else limitChoice.setValue("250,000 packets (High Throughput)");
         limitChoice.setStyle("-fx-background-color: #131E2F; -fx-mark-color: #D6B875;");
 
-        Label limitHint = new Label("Every packet is retained in the automatic session PCAP.\nThe table shows a recent window to keep long captures responsive.");
+        Label limitHint = new Label("Every packet is retained in the automatic session PCAP.\nThe table keeps every packet up to this limit, then drops the oldest rows.");
         limitHint.setStyle("-fx-text-fill: #64748B; -fx-font-size: 11px;");
 
         Label refreshLabel = new Label("UI Refresh Interval:");
@@ -517,11 +515,10 @@ public class SettingsDialog {
             int limitNum = 0;
             if (limitVal != null) {
                 if (limitVal.startsWith("Unlimited")) limitNum = 0;
-                else if (limitVal.startsWith("1,000")) limitNum = 1000;
-                else if (limitVal.startsWith("5,000")) limitNum = 5000;
                 else if (limitVal.startsWith("10,000")) limitNum = 10000;
-                else if (limitVal.startsWith("25,000")) limitNum = 25000;
                 else if (limitVal.startsWith("50,000")) limitNum = 50000;
+                else if (limitVal.startsWith("100,000")) limitNum = 100000;
+                else if (limitVal.startsWith("250,000")) limitNum = 250000;
             }
             ConfigLoader.saveSetting("ui.max.packets", String.valueOf(limitNum));
 

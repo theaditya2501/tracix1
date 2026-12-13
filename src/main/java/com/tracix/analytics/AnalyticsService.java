@@ -63,7 +63,7 @@ public class AnalyticsService {
                     app = ApplicationClassifier.classifyDomain(domain);
                 }
                 if (app == null) {
-                    app = ApplicationClassifier.classifyPacket(packet);
+                    app = ApplicationClassifier.classifyPacket(packet, extractedDomain);
                 }
                 if (app != null) {
                     conn.setApplication(app);
@@ -77,7 +77,7 @@ public class AnalyticsService {
 
         // 4. Process Hosts and record application bandwidth
         hostManager.processPacket(packet);
-        AppInfo hostApp = app != null ? app : ApplicationClassifier.classifyPacket(packet);
+        AppInfo hostApp = app != null ? app : ApplicationClassifier.classifyPacket(packet, extractedDomain);
         if (hostApp != null) {
             HostStat srcHost = hostManager.getHost(packet.getSource());
             if (srcHost != null) {
@@ -110,7 +110,7 @@ public class AnalyticsService {
             host.setConnectionCount(connCounts.getOrDefault(host.getIp(), 0));
         }
 
-        hosts.sort(Comparator.comparingLong(HostStat::getTotalBytes).reversed());
+        com.tracix.utils.LiveSort.sortDescending(hosts, HostStat::getTotalBytes);
         return hosts;
     }
 
@@ -145,7 +145,7 @@ public class AnalyticsService {
         }
 
         List<DomainStat> sortedList = new ArrayList<>(domainStats.values());
-        sortedList.sort(Comparator.comparingLong(DomainStat::getTotalBytes).reversed());
+        com.tracix.utils.LiveSort.sortDescending(sortedList, DomainStat::getTotalBytes);
 
         return sortedList;
     }

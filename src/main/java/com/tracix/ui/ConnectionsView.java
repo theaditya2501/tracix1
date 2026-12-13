@@ -156,7 +156,8 @@ public class ConnectionsView {
         // 5. Protocol
         TableColumn<Connection, String> protoCol = new TableColumn<>("Protocol");
         protoCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getProtocol()));
-        protoCol.setPrefWidth(75);
+        protoCol.setPrefWidth(85);
+        protoCol.setMinWidth(80); // fits the "Protocol" header
 
         // 6. Status
         TableColumn<Connection, String> statusCol = new TableColumn<>("Status");

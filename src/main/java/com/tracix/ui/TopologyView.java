@@ -7,6 +7,7 @@ import com.tracix.service.NetworkService;
 import com.tracix.utils.NetworkUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
@@ -130,16 +131,18 @@ public class TopologyView {
         filterBox.setAlignment(Pos.CENTER_LEFT);
         filterBox.getChildren().get(0).setStyle("-fx-text-fill: #64748B; -fx-font-size: 11px; -fx-font-weight: bold;");
 
-        Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
+        // The toolbar wraps whole groups onto a second line when the window is
+        // narrow, instead of squeezing every checkbox and button to "…".
+        selectedNodeLabel.setWrapText(true);
+        selectedNodeLabel.setMaxWidth(360);
+        HBox selectionGroup = new HBox(10, selectedNodeLabel, inspectButton);
+        selectionGroup.setAlignment(Pos.CENTER_LEFT);
 
-        HBox controls = new HBox(10,
-                refreshBtn, new Separator(),
-                filterBox, new Separator(),
-                searchField, spacer,
-                selectedNodeLabel, inspectButton, new Separator(),
-                legend
-        );
+        FlowPane controls = new FlowPane(18, 8);
+        for (Region group : List.of(refreshBtn, filterBox, searchField, selectionGroup, legend)) {
+            group.setMinWidth(Region.USE_PREF_SIZE);
+            controls.getChildren().add(group);
+        }
         controls.setAlignment(Pos.CENTER_LEFT);
         controls.setPadding(new Insets(6, 12, 6, 12));
         controls.setStyle("-fx-background-color: linear-gradient(to bottom right, #101010 0%, #0B0B0B 100%); -fx-background-radius: 12px; -fx-border-color: rgba(255, 255, 255, 0.07); -fx-border-radius: 12px; -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.2), 10, 0.1, 0, 3);");
@@ -386,6 +389,18 @@ public class TopologyView {
         return box;
     }
 
+    // Cards are rebuilt on refresh; new cards start at the last fitted level so
+    // they don't flash their widest layout first.
+    private int cardNameLevel, cardIpLevel, cardMetricsLevel;
+
+    /** A label that is never squeezed: AdaptiveRow swaps it for a shorter form instead. */
+    private static Label fitted(String text, String style) {
+        Label label = new Label(text);
+        label.setStyle(style);
+        label.setMinWidth(Region.USE_PREF_SIZE);
+        return label;
+    }
+
     private VBox createEndpointCard(HostStat host, String colorHex, boolean isThreat, boolean isObservedActive, double cardWidth) {
         VBox box = new VBox(3);
         box.setAlignment(Pos.CENTER_LEFT);
@@ -408,19 +423,39 @@ public class TopologyView {
         Label tagLabel = new Label(tag);
         tagLabel.setStyle("-fx-font-size: 9px; -fx-font-weight: 800; -fx-text-fill: #D6B875; -fx-background-color: #131E35; -fx-padding: 1 4; -fx-background-radius: 3px;");
 
-        Label nameLabel = new Label(displayName);
-        nameLabel.setStyle("-fx-font-weight: 800; -fx-font-size: 11px; -fx-text-fill: #FFFFFF;");
-        nameLabel.setMaxWidth(cardWidth - 55);
-        nameLabel.setTextOverrun(OverrunStyle.ELLIPSIS);
+        // Name: full hostname -> short host label ("laptop" from "laptop.lan")
+        // -> drop the category tag -> only then cut, as a last resort.
+        String nameStyle = "-fx-font-weight: 800; -fx-font-size: 11px; -fx-text-fill: #FFFFFF;";
+        String shortName = displayName.equals(host.getIp()) || displayName.indexOf('.') <= 0
+                ? displayName : displayName.substring(0, displayName.indexOf('.'));
+        Label nameFull = fitted(displayName, nameStyle);
+        Label nameShort = fitted(shortName, nameStyle);
+        tagLabel.setMinWidth(Region.USE_PREF_SIZE);
 
-        HBox topRow = new HBox(6, tagLabel, nameLabel);
+        // Order: full name -> short name -> drop the tag -> shorten the name.
+        HBox topRow = new HBox(6);
         topRow.setAlignment(Pos.CENTER_LEFT);
+        AdaptiveRow topAdaptive = AdaptiveRow.of(topRow);
+        Node namePart = shortName.equals(displayName)
+                ? topAdaptive.part(nameFull)
+                : topAdaptive.part(nameFull, nameShort);
+        Node tagPart = topAdaptive.part(tagLabel, null);
+        topAdaptive.shrinkLast(namePart);
+        topRow.getChildren().addAll(tagPart, namePart);
+        topAdaptive.onLevelChanged(l -> cardNameLevel = l).install(cardNameLevel);
 
         // Row 2: IP Pill
-        Label ipPill = new Label(host.getIp());
-        ipPill.setStyle("-fx-font-family: monospace; -fx-font-size: 10px; -fx-text-fill: #94A3B8; -fx-background-color: #090909; -fx-padding: 1 5; -fx-background-radius: 4px;");
-        ipPill.setMaxWidth(cardWidth - 24);
-        ipPill.setTextOverrun(OverrunStyle.ELLIPSIS);
+        // IP: full address -> compressed IPv6 form
+        String pillStyle = "-fx-font-family: monospace; -fx-font-size: 10px; -fx-text-fill: #94A3B8; -fx-background-color: #090909; -fx-padding: 1 5; -fx-background-radius: 4px;";
+        String compactIp = DashboardView.compactIpAddress(host.getIp());
+        HBox ipPill = new HBox();
+        AdaptiveRow ipAdaptive = AdaptiveRow.of(ipPill);
+        Node ipPart = compactIp.equals(host.getIp())
+                ? ipAdaptive.part(fitted(host.getIp(), pillStyle))
+                : ipAdaptive.part(fitted(host.getIp(), pillStyle), fitted(compactIp, pillStyle));
+        ipAdaptive.shrinkLast(ipPart);
+        ipPill.getChildren().add(ipPart);
+        ipAdaptive.onLevelChanged(l -> cardIpLevel = l).install(cardIpLevel);
 
         // Row 3: OS / Profiling status
         String osText = host.getOperatingSystem();
@@ -436,10 +471,14 @@ public class TopologyView {
         osLabel.setTextOverrun(OverrunStyle.ELLIPSIS);
 
         // Row 4: Bandwidth & Telemetry Status
-        Label metricsLabel = new Label(formatBytes(host.getTotalBytes()) + " · " + String.format("%,d pkts", host.getPacketCount()));
-        metricsLabel.setStyle("-fx-font-size: 9px; -fx-text-fill: #64748B;");
-        metricsLabel.setMaxWidth(cardWidth - 24);
-        metricsLabel.setTextOverrun(OverrunStyle.ELLIPSIS);
+        // Traffic: "1.2 MB · 3,456 pkts" -> "1.2 MB"
+        String metricsStyle = "-fx-font-size: 9px; -fx-text-fill: #64748B;";
+        HBox metricsLabel = new HBox();
+        AdaptiveRow metricsAdaptive = AdaptiveRow.of(metricsLabel);
+        metricsLabel.getChildren().add(metricsAdaptive.part(
+                fitted(formatBytes(host.getTotalBytes()) + " · " + String.format("%,d pkts", host.getPacketCount()), metricsStyle),
+                fitted(formatBytes(host.getTotalBytes()), metricsStyle)));
+        metricsAdaptive.onLevelChanged(l -> cardMetricsLevel = l).install(cardMetricsLevel);
 
         box.getChildren().addAll(topRow, ipPill, osLabel, metricsLabel);
 

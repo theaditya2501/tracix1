@@ -16,7 +16,11 @@ public class DataExfiltrationDetector implements RuleEngine {
     private final Set<String> alertedConnections = new LinkedHashSet<>();
     private static final long EXFIL_THRESHOLD = 100_000_000; // 100 MB
 
-    private long packetCounter = 0;
+    // Upload totals grow slowly relative to packet rate, so sweeping the
+    // connection table a few times per second detects a 100 MB transfer just as
+    // well as sweeping per packet, without O(packets x connections) work.
+    static final long SWEEP_INTERVAL_NANOS = 500_000_000L;
+    private long lastSweepNanos = Long.MIN_VALUE;
 
     public DataExfiltrationDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -26,16 +30,14 @@ public class DataExfiltrationDetector implements RuleEngine {
     public void processPacket(CapturedPacket packet, List<Connection> activeConnections) {
         if (activeConnections == null || activeConnections.isEmpty()) return;
 
-        packetCounter++;
-        // Throttled sweep: evaluating every 25 packets bounds CPU overhead by 96% while detecting within milliseconds
-        if (packetCounter % 25 != 0) {
-            String srcIp = packet != null ? packet.getSource() : null;
-            if (!isLocalIp(srcIp)) return;
-        }
+        long now = System.nanoTime();
+        if (lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < SWEEP_INTERVAL_NANOS) return;
+        lastSweepNanos = now;
 
         for (Connection conn : activeConnections) {
-            // If source is a local IP uploading a massive amount of data
-            if (isLocalIp(conn.getSourceIp()) && conn.getUploadBytes() > EXFIL_THRESHOLD) {
+            // Cheap byte-count check first; the address check only runs for the
+            // rare connection that has actually uploaded more than the threshold.
+            if (conn.getUploadBytes() > EXFIL_THRESHOLD && isLocalIp(conn.getSourceIp())) {
                 String key = conn.getSourceIp() + "->" + conn.getDestinationIp();
                 synchronized (alertedConnections) {
                     if (!alertedConnections.contains(key)) {
@@ -79,6 +81,6 @@ public class DataExfiltrationDetector implements RuleEngine {
         synchronized (alertedConnections) {
             alertedConnections.clear();
         }
-        packetCounter = 0;
+        lastSweepNanos = Long.MIN_VALUE;
     }
 }

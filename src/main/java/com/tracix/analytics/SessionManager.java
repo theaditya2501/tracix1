@@ -106,7 +106,7 @@ public class SessionManager {
         for (Session session : sessions) {
             session.evaluateLifecycle(now);
         }
-        sessions.sort((s1, s2) -> Long.compare(s2.getTotalBytes(), s1.getTotalBytes()));
+        com.tracix.utils.LiveSort.sortDescending(sessions, Session::getTotalBytes);
         return sessions;
     }
 

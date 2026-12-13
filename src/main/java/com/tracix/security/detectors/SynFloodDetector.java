@@ -110,16 +110,29 @@ public class SynFloodDetector implements RuleEngine {
             }
         }
 
-        // Cleanup old trackers to keep memory minimal (bounded at 500)
-        if (singleTrackers.size() > 500) {
-            long now = System.currentTimeMillis();
-            singleTrackers.entrySet().removeIf(e -> now - e.getValue().startTime > TIME_WINDOW_MS * 2);
-        }
-        if (victimTrackers.size() > 500) {
-            long now = System.currentTimeMillis();
-            victimTrackers.entrySet().removeIf(e -> now - e.getValue().startTime > TIME_WINDOW_MS * 2);
+        // Expire old trackers. This used to run on every packet once more than
+        // 500 were tracked, scanning them all even when none had expired yet,
+        // which made per-packet cost grow with the number of active sources.
+        long nowMillis = System.currentTimeMillis();
+        if ((singleTrackers.size() > 500 || victimTrackers.size() > 500)
+                && nowMillis - lastCleanupMillis >= CLEANUP_INTERVAL_MS) {
+            lastCleanupMillis = nowMillis;
+            singleTrackers.values().removeIf(t -> nowMillis - t.startTime > TIME_WINDOW_MS * 2);
+            victimTrackers.values().removeIf(t -> nowMillis - t.startTime > TIME_WINDOW_MS * 2);
+            // Hard memory bound under a spoofed-source flood: drop one-off sources,
+            // which can't reach the single-source threshold anyway.
+            if (singleTrackers.size() > MAX_TRACKERS) {
+                singleTrackers.values().removeIf(t -> t.count <= 1 && !t.alerted);
+            }
+            if (victimTrackers.size() > MAX_TRACKERS) {
+                victimTrackers.values().removeIf(t -> t.totalCount <= 1 && !t.alerted);
+            }
         }
     }
+
+    private static final long CLEANUP_INTERVAL_MS = 1_000;
+    private static final int MAX_TRACKERS = 20_000;
+    private long lastCleanupMillis;
 
     public void clear() {
         singleTrackers.clear();

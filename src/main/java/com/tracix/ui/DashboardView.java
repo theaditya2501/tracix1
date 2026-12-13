@@ -317,6 +317,18 @@ public class DashboardView {
 
         packetTable.getColumns().addAll(numberCol, timeCol, sourceCol, sourcePortCol, destCol, destPortCol, protoCol, infoCol, lengthCol);
 
+        // Give the Info column all spare width so packet summaries aren't cut
+        // short on wide windows. It only grows, so a manual resize still sticks
+        // and narrow windows keep a horizontal scrollbar instead of squashing.
+        packetTable.widthProperty().addListener((obs, oldW, newW) -> {
+            double others = 0;
+            for (TableColumn<CapturedPacket, ?> col : packetTable.getColumns()) {
+                if (col != infoCol && col.isVisible()) others += col.getWidth();
+            }
+            double spare = newW.doubleValue() - others - 20; // vertical scrollbar
+            if (spare > infoCol.getWidth()) infoCol.setPrefWidth(spare);
+        });
+
         // --- Advanced Packet Inspector Filter Console ---
         TextField searchField = new TextField();
         searchField.setPromptText("Filter packets: ip.src == 192.168.1.1, port 443, proto == tcp, len > 100, syn, rst, or text...");
@@ -1117,6 +1129,13 @@ public class DashboardView {
         // =========================
         Tooltip packetSummaryTooltip = new Tooltip();
         pktCountLabel.setTooltip(packetSummaryTooltip);
+        // One interface probe at a time, at most every 30 s: each probe enumerates
+        // adapters (PowerShell on Windows), which is far too heavy for 1 Hz.
+        final java.util.concurrent.atomic.AtomicBoolean zeroProbeRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final long[] lastZeroProbeAt = {0};
+        final String[] lastWifiText = {null};
+        Tooltip wifiTooltip = new Tooltip();
+        wifiBtn.setTooltip(wifiTooltip);
         statusRefresh = new Timeline(new KeyFrame(Duration.seconds(1), e -> {
             controller.refreshStatusBar(statusBar);
             updateCounterBadge.run();
@@ -1136,18 +1155,22 @@ public class DashboardView {
             }
 
             com.tracix.model.WifiInfo wifi = com.tracix.service.WifiService.getCurrentWifiInfo();
-            if (wifi.isConnected()) {
-                String ssid = wifi.getSsid();
-                if (ssid != null && ssid.length() > 24) {
-                    ssid = ssid.substring(0, 22) + "…";
+            // SSIDs are at most 32 characters, so show the full name rather than
+            // cutting it mid-word. Only touch the node when something changed:
+            // restyling every second forces a CSS pass on the toolbar.
+            String wifiText = wifi.isConnected()
+                    ? String.format("Wi-Fi · %s · %d%%", wifi.getSsid() != null ? wifi.getSsid() : "Connected", wifi.getSignalPercent())
+                    : "Wi-Fi";
+            if (!wifiText.equals(lastWifiText[0])) {
+                lastWifiText[0] = wifiText;
+                wifiBtn.setText(wifiText);
+                if (wifi.isConnected()) {
+                    wifiBtn.setStyle("-fx-background-color: #0E0E0E; -fx-text-fill: #D6B875; -fx-border-color: #343434; -fx-border-radius: 6px; -fx-background-radius: 6px; -fx-font-size: 11px; -fx-font-weight: 600; -fx-padding: 5 10; -fx-cursor: hand;");
+                    wifiTooltip.setText(String.format("Wi-Fi Network: %s\nSignal Quality: %d%%\nClick for live 802.11 link telemetry", wifi.getSsid(), wifi.getSignalPercent()));
+                } else {
+                    wifiBtn.setStyle("");
+                    wifiTooltip.setText("Wi-Fi telemetry (Offline / Disconnected)");
                 }
-                wifiBtn.setText(String.format("Wi-Fi · %s · %d%%", ssid != null ? ssid : "Connected", wifi.getSignalPercent()));
-                wifiBtn.setStyle("-fx-background-color: #0E0E0E; -fx-text-fill: #D6B875; -fx-border-color: #343434; -fx-border-radius: 6px; -fx-background-radius: 6px; -fx-font-size: 11px; -fx-font-weight: 600; -fx-padding: 5 10; -fx-cursor: hand;");
-                wifiBtn.setTooltip(new Tooltip(String.format("Wi-Fi Network: %s\nSignal Quality: %d%%\nClick for live 802.11 link telemetry", wifi.getSsid(), wifi.getSignalPercent())));
-            } else {
-                wifiBtn.setText("Wi-Fi");
-                wifiBtn.setStyle("");
-                wifiBtn.setTooltip(new Tooltip("Wi-Fi telemetry (Offline / Disconnected)"));
             }
 
             if (controller.isCapturing()) {
@@ -1158,8 +1181,12 @@ public class DashboardView {
                 durationLabel.setText(String.format("%02d:%02d:%02d", hrs, mins, s));
 
                 // Intelligent Zero-Traffic Diagnostic Alert (Background probe to avoid UI lag)
-                if (secs >= 4 && totalWire == 0 && !zeroTrafficBanner.isVisible()) {
+                if (secs >= 4 && totalWire == 0 && !zeroTrafficBanner.isVisible()
+                        && System.currentTimeMillis() - lastZeroProbeAt[0] >= 30_000
+                        && zeroProbeRunning.compareAndSet(false, true)) {
+                    lastZeroProbeAt[0] = System.currentTimeMillis();
                     Thread probeThread = new Thread(() -> {
+                      try {
                         List<InterfaceInfo> ifaces = new com.tracix.service.NetworkService().getNetworkInterfaces();
                         InterfaceInfo alt = ifaces.stream().filter(i -> i.isActiveRoute() && !i.getDisplayName().equalsIgnoreCase(currentInterface.getDisplayName())).findFirst().orElse(null);
                         if (alt == null) {
@@ -1183,6 +1210,9 @@ public class DashboardView {
                                 zeroTrafficBanner.setManaged(true);
                             });
                         }
+                      } finally {
+                        zeroProbeRunning.set(false);
+                      }
                     }, "tracix-zero-traffic-probe");
                     probeThread.setDaemon(true);
                     probeThread.start();
@@ -1684,8 +1714,8 @@ public class DashboardView {
 
     private void updateIfaceMenuBtn(MenuButton ifaceMenuBtn, InterfaceInfo iface) {
         String name = iface != null ? iface.getDisplayName() : "Interface";
-        if (name.length() > 28) name = name.substring(0, 26) + "…";
         ifaceMenuBtn.setText("📡 " + name);
+        ifaceMenuBtn.setMinWidth(Region.USE_PREF_SIZE); // show the whole adapter name
         if (iface != null && (iface.isActiveRoute() || iface.isRecommended())) {
             ifaceMenuBtn.setStyle("-fx-background-color: rgba(16, 185, 129, 0.15); -fx-text-fill: #34D399; -fx-border-color: rgba(16, 185, 129, 0.5); -fx-border-radius: 6px; -fx-background-radius: 6px; -fx-font-size: 11px; -fx-font-weight: 700; -fx-padding: 4 8; -fx-cursor: hand;");
         } else {

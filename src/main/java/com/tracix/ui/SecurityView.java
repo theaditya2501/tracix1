@@ -107,12 +107,12 @@ public class SecurityView {
         totalThreatsLabel = createMetricValue("0", "#F8FAFC");
 
         HBox rowA = new HBox(12,
-                createMetricCell("CRITICAL", criticalLabel),
-                createMetricCell("HIGH", highLabel),
-                createMetricCell("MEDIUM", mediumLabel),
-                createMetricCell("LOW / WARN", lowLabel),
-                createMetricCell("NEW ASSETS", infoLabel),
-                createMetricCell("TOTAL EVENTS", totalThreatsLabel)
+                createMetricCell(criticalLabel, "CRITICAL", "CRIT"),
+                createMetricCell(highLabel, "HIGH"),
+                createMetricCell(mediumLabel, "MEDIUM", "MED"),
+                createMetricCell(lowLabel, "LOW / WARN", "LOW"),
+                createMetricCell(infoLabel, "NEW ASSETS", "NEW"),
+                createMetricCell(totalThreatsLabel, "TOTAL EVENTS", "TOTAL")
         );
         for (javafx.scene.Node n : rowA.getChildren()) HBox.setHgrow(n, Priority.ALWAYS);
         matrixCard.getChildren().add(rowA);
@@ -541,17 +541,22 @@ public class SecurityView {
 
         Label titleLabel = new Label(title);
         titleLabel.setStyle("-fx-font-size: 12px; -fx-font-weight: 800; -fx-text-fill: #E2E8F0;");
+        titleLabel.setMinWidth(Region.USE_PREF_SIZE); // a card is never squeezed narrower than its title
         card.getChildren().add(titleLabel);
         return card;
     }
 
-    private VBox createMetricCell(String label, Label valueLabel) {
+    /** A metric tile whose caption switches to a shorter wording when the tile is narrow. */
+    private VBox createMetricCell(Label valueLabel, String... captions) {
         VBox box = new VBox(4);
         box.setAlignment(Pos.CENTER);
         box.setPadding(new Insets(8, 6, 8, 6));
+        box.setMinWidth(0);
         box.setStyle("-fx-background-color: rgba(255, 255, 255, 0.025); -fx-border-color: rgba(255, 255, 255, 0.06); -fx-border-radius: 8px; -fx-background-radius: 8px;");
-        Label l = new Label(label);
+        Label l = new Label(captions[0]);
         l.setStyle("-fx-font-size: 9px; -fx-font-weight: bold; -fx-text-fill: #64748B;");
+        l.setAlignment(Pos.CENTER);
+        AdaptiveRow.fitText(l, captions);
         box.getChildren().addAll(valueLabel, l);
         return box;
     }

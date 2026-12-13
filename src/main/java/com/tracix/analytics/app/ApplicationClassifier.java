@@ -277,8 +277,23 @@ public class ApplicationClassifier {
     /**
      * Classifies a domain or hostname to an AppInfo instance.
      */
+    // The same few thousand domains are classified over and over (every DNS
+    // answer, SNI and connection). Memoise results; bounded and reset when full.
+    private static final int DOMAIN_MEMO_LIMIT = 16_384;
+    private static final AppInfo NO_APP = new AppInfo("(unclassified)", "", "#000000", "--"); // memo sentinel, never returned
+    private static final java.util.concurrent.ConcurrentHashMap<String, AppInfo> DOMAIN_MEMO = new java.util.concurrent.ConcurrentHashMap<>();
+
     public static AppInfo classifyDomain(String domain) {
         if (domain == null || domain.isBlank()) return null;
+        AppInfo memo = DOMAIN_MEMO.get(domain);
+        if (memo != null) return memo == NO_APP ? null : memo;
+        AppInfo result = classifyDomainUncached(domain);
+        if (DOMAIN_MEMO.size() >= DOMAIN_MEMO_LIMIT) DOMAIN_MEMO.clear();
+        DOMAIN_MEMO.put(domain, result == null ? NO_APP : result);
+        return result;
+    }
+
+    private static AppInfo classifyDomainUncached(String domain) {
         String lower = domain.toLowerCase(Locale.ROOT).trim();
         if (lower.endsWith(".")) lower = lower.substring(0, lower.length() - 1);
 
@@ -342,8 +357,11 @@ public class ApplicationClassifier {
                         } catch (Exception ignored) {}
                     }
 
-                    // 2. Check HTTP Host header
-                    String ascii = new String(data, 0, Math.min(data.length, 512), StandardCharsets.US_ASCII);
+                    // 2. Check HTTP Host header (only HTTP requests carry one; skipping
+                    // encrypted payloads avoids building a string for every packet)
+                    String ascii = looksLikeHttpRequest(data)
+                            ? new String(data, 0, Math.min(data.length, 512), StandardCharsets.US_ASCII)
+                            : "";
                     int hostIdx = ascii.indexOf("Host: ");
                     if (hostIdx == -1) hostIdx = ascii.indexOf("host: ");
                     if (hostIdx != -1) {
@@ -364,6 +382,14 @@ public class ApplicationClassifier {
             UdpPacket udp = raw.get(UdpPacket.class);
             if (udp != null && udp.getPayload() != null) {
                 byte[] data = udp.getPayload().getRawData();
+                // QUIC short-header packets (bulk video/data) are fully encrypted,
+                // so scanning them only costs CPU and risks false matches. Only
+                // long-header (handshake) packets are worth searching.
+                boolean quicPort = udp.getHeader().getSrcPort().valueAsInt() == 443
+                        || udp.getHeader().getDstPort().valueAsInt() == 443;
+                if (quicPort && data != null && data.length > 0 && (data[0] & 0x80) == 0) {
+                    return null;
+                }
                 if (data != null && data.length > 50) {
                     // Try to discover embedded ASCII SNI in QUIC Initial packet
                     String ascii = new String(data, StandardCharsets.ISO_8859_1);
@@ -379,14 +405,40 @@ public class ApplicationClassifier {
         return null;
     }
 
+    private static final byte[][] HTTP_REQUEST_PREFIXES = {
+            "GET ".getBytes(StandardCharsets.US_ASCII), "POST".getBytes(StandardCharsets.US_ASCII),
+            "HEAD".getBytes(StandardCharsets.US_ASCII), "PUT ".getBytes(StandardCharsets.US_ASCII),
+            "DELE".getBytes(StandardCharsets.US_ASCII), "OPTI".getBytes(StandardCharsets.US_ASCII),
+            "PATC".getBytes(StandardCharsets.US_ASCII), "CONN".getBytes(StandardCharsets.US_ASCII),
+            "TRAC".getBytes(StandardCharsets.US_ASCII)};
+
+    static boolean looksLikeHttpRequest(byte[] data) {
+        if (data == null || data.length < 4) return false;
+        for (byte[] prefix : HTTP_REQUEST_PREFIXES) {
+            if (data[0] == prefix[0] && data[1] == prefix[1] && data[2] == prefix[2] && data[3] == prefix[3]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Inspects a packet and classifies it directly to an AppInfo instance.
      */
     public static AppInfo classifyPacket(CapturedPacket packet) {
+        return packet == null ? null : classifyPacket(packet, extractDomain(packet));
+    }
+
+    /**
+     * Same as {@link #classifyPacket(CapturedPacket)} when the caller has
+     * already run {@link #extractDomain(CapturedPacket)} for this packet, so
+     * the payload is not parsed again.
+     */
+    public static AppInfo classifyPacket(CapturedPacket packet, String extractedDomain) {
         if (packet == null) return null;
 
         // 1. Try payload domain (SNI / HTTP Host)
-        String domain = extractDomain(packet);
+        String domain = extractedDomain;
         if (domain != null) {
             AppInfo app = classifyDomain(domain);
             if (app != null) return app;

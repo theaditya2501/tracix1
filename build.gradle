@@ -23,10 +23,40 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.0'
 }
 
+// Heavy-load UI benchmark: gradlew test -Ploadtest --tests "*UiLoadBenchmarkTest"
+// It runs with the same JVM settings and graphics pipeline as the real app.
+def loadTest = project.hasProperty('loadtest')
+// Live capture on a real adapter: gradlew test -Plive --tests "*LiveEthernetEndToEndTest"
+// (needs Npcap and a connected adapter; optional -Piface=<name or IP>, -PliveSeconds=N)
+def liveTest = project.hasProperty('live')
+
 test {
-    useJUnitPlatform()
-    jvmArgs = ['-Xmx256m', '-XX:+UseParallelGC']
-    systemProperty 'prism.order', 'sw'
+    useJUnitPlatform {
+        if (!loadTest) excludeTags 'load'
+        if (!liveTest) excludeTags 'live'
+    }
+    if (liveTest) {
+        jvmArgs = ['-Xms64m', '-Xmx1024m', '-XX:MaxMetaspaceSize=192m']
+        testLogging.showStandardStreams = true
+        systemProperty 'tracix.live.iface', (project.findProperty('iface') ?: 'ethernet').toString()
+        systemProperty 'tracix.live.seconds', (project.findProperty('liveSeconds') ?: '25').toString()
+        outputs.upToDateWhen { false }
+    } else if (loadTest) {
+        jvmArgs = ['-Xms64m', '-Xmx1024m', '-XX:MaxMetaspaceSize=192m']
+        if (project.hasProperty('pulselog')) {
+            systemProperty 'javafx.pulseLogger', 'true'
+            systemProperty 'javafx.pulseLogger.threshold', '100'
+        }
+        if (project.hasProperty('profile')) {
+            jvmArgs += "-XX:StartFlightRecording=filename=${layout.buildDirectory.get().asFile}/load.jfr,settings=profile"
+        }
+        testLogging.showStandardStreams = true
+        systemProperty 'tracix.load.seconds', (project.findProperty('loadSeconds') ?: '15').toString()
+        outputs.upToDateWhen { false }
+    } else {
+        jvmArgs = ['-Xmx256m', '-XX:+UseParallelGC']
+        systemProperty 'prism.order', 'sw'
+    }
     finalizedBy jacocoTestReport
 }
 
@@ -73,15 +103,18 @@ application {
     mainClass = 'com.tracix.Main'
     applicationDefaultJvmArgs = [
         '-Xms64m',
-        '-Xmx512m',
+        '-Xmx1024m',
         '-XX:MaxMetaspaceSize=192m'
     ]
 }
 
 run {
+    // Forward -Dtracix.* overrides (e.g. -Dtracix.startup.auto.start=true
+    // -Dtracix.startup.preferred.interface=Ethernet) to the app for one run.
+    systemProperties System.getProperties().findAll { it.key.toString().startsWith('tracix.') }
     jvmArgs = [
         '-Xms64m',
-        '-Xmx512m',
+        '-Xmx1024m',
         '-XX:MaxMetaspaceSize=192m'
     ]
 }
@@ -119,7 +152,7 @@ tasks.register('jpackageImage', Exec) {
                 '--main-class', application.mainClass.get(),
                 '--dest', destination.absolutePath,
                 '--java-options', '-Xms64m',
-                '--java-options', '-Xmx512m',
+                '--java-options', '-Xmx1024m',
                 '--java-options', '-XX:MaxMetaspaceSize=192m'
     }
 }
@@ -142,7 +175,7 @@ tasks.register('jpackageInstaller', Exec) {
                 '--main-jar', mainJarName,
                 '--main-class', application.mainClass.get(),
                 '--dest', destination.absolutePath,
-                '--java-options', '-Xms64m', '--java-options', '-Xmx512m',
+                '--java-options', '-Xms64m', '--java-options', '-Xmx1024m',
                 '--java-options', '-XX:MaxMetaspaceSize=192m'
         ]
         if (packagingIsWindows) arguments.addAll(['--win-dir-chooser', '--win-menu', '--win-shortcut'])

@@ -197,18 +197,36 @@ public class TLSInspector {
         return list.stream().map(String::valueOf).collect(Collectors.joining("-"));
     }
 
-    public static String md5Hex(String input) {
+    // JA3 strings repeat constantly (one per client stack), and a ClientHello
+    // is parsed by several analysers, so memoise hashes and reuse the digest.
+    private static final int MD5_MEMO_LIMIT = 4_096;
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> MD5_MEMO = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final ThreadLocal<MessageDigest> MD5 = ThreadLocal.withInitial(() -> {
         try {
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : digest) {
-                sb.append(String.format("%02x", b));
-            }
-            return sb.toString();
+            return MessageDigest.getInstance("MD5");
         } catch (Exception e) {
-            return "";
+            return null;
         }
+    });
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+
+    public static String md5Hex(String input) {
+        if (input == null) return "";
+        String memo = MD5_MEMO.get(input);
+        if (memo != null) return memo;
+        MessageDigest md = MD5.get();
+        if (md == null) return "";
+        md.reset();
+        byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+        char[] out = new char[digest.length * 2];
+        for (int i = 0; i < digest.length; i++) {
+            out[i * 2] = HEX[(digest[i] >> 4) & 0xF];
+            out[i * 2 + 1] = HEX[digest[i] & 0xF];
+        }
+        String hex = new String(out);
+        if (MD5_MEMO.size() >= MD5_MEMO_LIMIT) MD5_MEMO.clear();
+        MD5_MEMO.put(input, hex);
+        return hex;
     }
 
     private static String inferClientFamily(List<Integer> ciphers, List<Integer> extensions) {

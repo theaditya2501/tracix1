@@ -162,6 +162,10 @@ public class AnalyticsView {
         Circle donutHole = new Circle(32, Color.web("#0A0A0A"));
         StackPane donutStack = new StackPane(domainsChart, donutHole, donutCenterLabel);
         donutStack.setAlignment(Pos.CENTER);
+        // Keep the donut at its design size so the legend (logo + bytes) always has room.
+        donutStack.setMinSize(115, 115);
+        donutStack.setPrefSize(115, 115);
+        donutStack.setMaxSize(115, 115);
 
         customLegendBox = new VBox(6);
         customLegendBox.setPadding(new Insets(0, 0, 0, 6));
@@ -286,6 +290,8 @@ public class AnalyticsView {
         generateAiBtn = new Button("Compile Security Intelligence");
         generateAiBtn.getStyleClass().addAll("button", "btn-primary");
         generateAiBtn.setStyle("-fx-font-size: 11px; -fx-font-weight: 700; -fx-pref-height: 32px; -fx-max-width: Infinity;");
+        generateAiBtn.setMinWidth(0);
+        AdaptiveRow.fitText(generateAiBtn, "Compile Security Intelligence", "Compile Intelligence", "Analyze");
 
         aiContentBox = new VBox(6);
         aiContentBox.setPadding(new Insets(4, 0, 4, 0));
@@ -297,8 +303,9 @@ public class AnalyticsView {
         emptyAiPlaceholder.setStyle("-fx-background-color: rgba(255, 255, 255, 0.02); -fx-background-radius: 8px; -fx-border-color: rgba(255, 255, 255, 0.06); -fx-border-radius: 8px; -fx-border-width: 1px;");
 
         Label aiPromptTitle = new Label("Compile evidence-based security intelligence.");
-        aiPromptTitle.setStyle("-fx-text-fill: #F1F5F9; -fx-font-size: 11.5px; -fx-font-weight: 600;");
+        aiPromptTitle.setStyle("-fx-text-fill: #F1F5F9; -fx-font-size: 11.5px; -fx-font-weight: 600; -fx-text-alignment: center;");
         aiPromptTitle.setAlignment(Pos.CENTER);
+        aiPromptTitle.setWrapText(true); // wraps onto two lines rather than "Compile evidence-base…"
 
         Label aiPromptSub = new Label("Synthesizes security indicators, host activity, and anomalous flows.");
         aiPromptSub.setWrapText(true);
@@ -444,22 +451,7 @@ public class AnalyticsView {
             customLegendBox.getChildren().clear();
             DomainStat d = top5.get(0);
 
-            Circle dot = new Circle(4, singleColor);
-            Label nameLabel = new Label(d.getDomain());
-            nameLabel.setStyle("-fx-text-fill: #FFFFFF; -fx-font-size: 12px; -fx-font-weight: 600;");
-            nameLabel.setMaxWidth(165);
-            nameLabel.setTextOverrun(OverrunStyle.ELLIPSIS);
-            nameLabel.setTooltip(new Tooltip(d.getDomain() + "\nBandwidth: " + formatBytes(d.getTotalBytes())));
-
-            Label bytesLabel = new Label(formatBytes(d.getTotalBytes()));
-            bytesLabel.setStyle("-fx-text-fill: #D6B875; -fx-font-size: 11.5px; -fx-font-weight: bold; -fx-font-family: monospace;");
-            bytesLabel.setMinWidth(Region.USE_PREF_SIZE);
-
-            Region spacer = new Region();
-            HBox.setHgrow(spacer, Priority.ALWAYS);
-
-            HBox row = new HBox(6, dot, nameLabel, spacer, bytesLabel);
-            row.setAlignment(Pos.CENTER_LEFT);
+            HBox row = createDomainLegendRow(new Circle(4, singleColor), d, "12px", "#D6B875");
 
             Label singleNote = new Label("100% observed bandwidth \u00B7 Sole active destination");
             singleNote.setStyle("-fx-text-fill: #64748B; -fx-font-size: 10px; -fx-padding: 3 0 0 10;");
@@ -499,23 +491,7 @@ public class AnalyticsView {
             DomainStat d = top5.get(i);
             Color sliceColor = palette[i % palette.length];
 
-            Circle dot = new Circle(4, sliceColor);
-            Label nameLabel = new Label(d.getDomain());
-            nameLabel.setStyle("-fx-text-fill: #FFFFFF; -fx-font-size: 11.5px; -fx-font-weight: 600;");
-            nameLabel.setMaxWidth(165);
-            nameLabel.setTextOverrun(OverrunStyle.ELLIPSIS);
-            nameLabel.setTooltip(new Tooltip(d.getDomain() + "\nBandwidth: " + formatBytes(d.getTotalBytes())));
-
-            Label bytesLabel = new Label(formatBytes(d.getTotalBytes()));
-            bytesLabel.setStyle("-fx-text-fill: #98A7BF; -fx-font-size: 11px; -fx-font-weight: bold; -fx-font-family: monospace;");
-            bytesLabel.setMinWidth(Region.USE_PREF_SIZE);
-
-            Region spacer = new Region();
-            HBox.setHgrow(spacer, Priority.ALWAYS);
-
-            HBox row = new HBox(6, dot, nameLabel, spacer, bytesLabel);
-            row.setAlignment(Pos.CENTER_LEFT);
-            customLegendBox.getChildren().add(row);
+            customLegendBox.getChildren().add(createDomainLegendRow(new Circle(4, sliceColor), d, "11.5px", "#98A7BF"));
         }
     }
 
@@ -530,7 +506,7 @@ public class AnalyticsView {
         if (lastConnBytes.size() > 200) {
             lastConnBytes.clear();
         }
-        connections.sort((c1, c2) -> Long.compare(c2.getTotalBytes(), c1.getTotalBytes()));
+        com.tracix.utils.LiveSort.sortDescending(connections, Connection::getTotalBytes);
         for (Connection conn : connections.stream().limit(15).toList()) {
 
             // Calculate live traffic rate (bytes/sec) for the sparkline
@@ -653,18 +629,38 @@ public class AnalyticsView {
             Label catTag = new Label(stat.category);
             catTag.setStyle(String.format("-fx-text-fill: %s; -fx-font-size: 9px; -fx-font-weight: 800; -fx-background-color: %s18; -fx-padding: 1 5; -fx-background-radius: 4px;", accentColor, accentColor));
 
-            HBox nameBox = new HBox(6, nameLabel, catTag);
+            // Name stays; the category tag is dropped first when space is short.
+            catTag.setMinWidth(Region.USE_PREF_SIZE);
+            nameLabel.setMaxWidth(Double.MAX_VALUE);
+            HBox nameBox = new HBox(6);
             nameBox.setAlignment(Pos.CENTER_LEFT);
+            AdaptiveRow nameAdaptive = AdaptiveRow.of(nameBox).flexible(nameLabel, 48);
+            nameBox.getChildren().addAll(nameLabel, nameAdaptive.part(catTag, null));
+            nameAdaptive.install(appRowLevel);
 
-            Label subInfo = new Label(String.format("%d sessions \u00B7 %,d pkts \u00B7 %.1f%% share",
+            // Detail line shortens in steps instead of being cut mid-word.
+            String subStyle = "-fx-text-fill: #64748B; -fx-font-size: 10px;";
+            Label subFull = new Label(String.format("%d sessions \u00B7 %,d pkts \u00B7 %.1f%% share",
                     stat.sessionCount, stat.packetCount, sharePct * 100));
-            subInfo.setStyle("-fx-text-fill: #64748B; -fx-font-size: 10px;");
+            Label subMedium = new Label(String.format("%d sess \u00B7 %.0f%%", stat.sessionCount, sharePct * 100));
+            Label subShort = new Label(String.format("%.0f%%", sharePct * 100));
+            for (Label l : List.of(subFull, subMedium, subShort)) {
+                l.setStyle(subStyle);
+                l.setMinWidth(Region.USE_PREF_SIZE);
+            }
+            HBox subInfo = new HBox();
+            subInfo.setAlignment(Pos.CENTER_LEFT);
+            AdaptiveRow subAdaptive = AdaptiveRow.of(subInfo);
+            subInfo.getChildren().add(subAdaptive.part(subFull, subMedium, subShort));
+            subAdaptive.onLevelChanged(level -> appRowLevel = level).install(appRowLevel);
 
             VBox appInfo = new VBox(2, nameBox, subInfo);
+            appInfo.setMinWidth(0);
             HBox.setHgrow(appInfo, Priority.ALWAYS);
 
             Label bytesLabel = new Label(formatBytes(stat.totalBytes));
             bytesLabel.setStyle(String.format("-fx-text-fill: %s; -fx-font-weight: bold; -fx-font-size: 12px; -fx-font-family: monospace;", accentColor));
+            bytesLabel.setMinWidth(Region.USE_PREF_SIZE);
 
             HBox topRow = new HBox(8, badgeLabel, appInfo, bytesLabel);
             topRow.setAlignment(Pos.CENTER_LEFT);
@@ -861,58 +857,155 @@ public class AnalyticsView {
         row.setOnMouseEntered(e -> row.setStyle("-fx-background-color: #171717; -fx-background-radius: 6px;"));
         row.setOnMouseExited(e -> row.setStyle("-fx-background-color: transparent;"));
 
-        // 1. Destination Link Indicator
-        Label flag = new Label("WAN");
-        flag.setStyle("-fx-font-size: 9.5px; -fx-font-weight: 800; -fx-text-fill: #D6B875; -fx-background-color: rgba(214, 184, 117, 0.12); -fx-padding: 1 4; -fx-background-radius: 3px;");
-        flag.setMinWidth(28);
-
-        // 2. IP Address with Compact IPv6 display (Priority 12)
+        com.tracix.analytics.app.AppInfo app = conn.getApplication();
         String rawDestIp = conn.getDestinationIp();
-        String displayDest = compactIpAddress(rawDestIp) + ":" + conn.getDestinationPort();
         String fullDest = rawDestIp + ":" + conn.getDestinationPort();
-        Label ipLabel = new Label(displayDest);
-        ipLabel.setStyle("-fx-text-fill: #FFFFFF; -fx-font-size: 11.5px; -fx-font-family: monospace;");
-        ipLabel.setMaxWidth(160);
-        ipLabel.setTextOverrun(OverrunStyle.ELLIPSIS);
-        ipLabel.setTooltip(new Tooltip(fullDest));
-
-        // 3. Protocol Badge
-        String proto = conn.getProtocol();
+        String domain = conn.getDomain();
+        boolean hasDomain = domain != null && !domain.isBlank() && !domain.equals(rawDestIp);
+        String scope = linkScope(rawDestIp);
+        String proto = conn.getProtocol() != null ? conn.getProtocol() : "?";
         String protoColor = getProtocolColor(proto);
+
+        // 1. App logo: always shown, it identifies the flow even in a narrow card.
+        String logoText = app != null ? app.getMonogram() : getAppMonogram(hasDomain ? domain : proto);
+        String logoColor = app != null ? app.getColorHex() : "#64748B";
+        Label logo = appLogo(logoText, logoColor, 20);
+
+        // 2. Name: the domain when known (more meaningful than an IP), else IP:port.
+        //    Steps down to the short domain ("cdninstagram.com") before anything
+        //    is cut, and is only shortened from the left as a last resort.
+        String nameStyle = "-fx-text-fill: #FFFFFF; -fx-font-size: 11.5px;"
+                + (hasDomain ? " -fx-font-weight: 600;" : " -fx-font-family: monospace;");
+        String fullName = hasDomain ? domain : compactIpAddress(rawDestIp) + ":" + conn.getDestinationPort();
+        String shortName = hasDomain ? registrableDomain(domain) : fullName;
+        Label nameFull = new Label(fullName);
+        nameFull.setStyle(nameStyle);
+        nameFull.setMinWidth(Region.USE_PREF_SIZE);
+        Label nameShort = new Label(shortName);
+        nameShort.setStyle(nameStyle);
+        nameShort.setMinWidth(Region.USE_PREF_SIZE);
+        Region nameSpacer = new Region();
+        HBox.setHgrow(nameSpacer, Priority.ALWAYS);
+
+        // 3. Scope badge (WAN / LAN / MCAST) – dropped when space is short.
+        Label scopeBadge = new Label(scope);
+        scopeBadge.setStyle("-fx-font-size: 9.5px; -fx-font-weight: 800; -fx-text-fill: #D6B875; -fx-background-color: rgba(214, 184, 117, 0.12); -fx-padding: 1 4; -fx-background-radius: 3px;");
+        scopeBadge.setMinWidth(Region.USE_PREF_SIZE);
+
+        // 4. Protocol badge – becomes a coloured dot when space is short.
         Label protoLabel = new Label(proto);
         protoLabel.setStyle("-fx-text-fill: " + protoColor + "; -fx-font-size: 9.5px; -fx-font-weight: bold; -fx-background-color: " + protoColor + "22; -fx-border-color: " + protoColor + "; -fx-background-radius: 4; -fx-border-radius: 4; -fx-padding: 1 5;");
-        protoLabel.setMinWidth(36);
-        protoLabel.setAlignment(Pos.CENTER);
+        protoLabel.setMinWidth(Region.USE_PREF_SIZE);
+        Circle protoDot = new Circle(4, Color.web(protoColor));
 
-        HBox leftGroup = new HBox(6, flag, ipLabel, protoLabel);
-        leftGroup.setAlignment(Pos.CENTER_LEFT);
-
-        Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
-
-        // 4. Mini Sparkline (Listener-free snapshot rendering)
+        // 5. Sparkline – the first thing to go.
         SparklineChart sparkline = new SparklineChart(conn.getTrafficHistorySnapshot(), 50, 14, Color.web("#D6B875"));
-        HBox sparklineBox = new HBox(sparkline);
-        sparklineBox.setMinWidth(50);
-        sparklineBox.setPrefWidth(50);
-        sparklineBox.setAlignment(Pos.CENTER);
 
-        // 5. Speed
+        // 6. Bytes – always shown in full.
         Label speedLabel = new Label(formatBytes(conn.getTotalBytes()));
         speedLabel.setStyle("-fx-text-fill: #D6B875; -fx-font-weight: bold; -fx-font-size: 11.5px; -fx-font-family: monospace;");
         speedLabel.setMinWidth(Region.USE_PREF_SIZE);
-        speedLabel.setAlignment(Pos.CENTER_RIGHT);
 
-        HBox rightGroup = new HBox(6, sparklineBox, speedLabel);
-        rightGroup.setAlignment(Pos.CENTER_RIGHT);
+        // Collapse order: sparkline, scope badge, full -> short name, protocol -> dot,
+        // and only then shorten the name itself.
+        AdaptiveRow adaptive = AdaptiveRow.of(row);
+        Node sparkPart = adaptive.part(sparkline, null);
+        Node scopePart = adaptive.part(scopeBadge, null);
+        Node namePart = shortName.equals(fullName) ? adaptive.part(nameFull) : adaptive.part(nameFull, nameShort);
+        Node protoPart = adaptive.part(protoLabel, protoDot);
+        adaptive.shrinkLast(namePart);
+        row.getChildren().addAll(logo, namePart, nameSpacer, scopePart, protoPart, sparkPart, speedLabel);
+        adaptive.onLevelChanged(level -> connectionRowLevel = level).install(connectionRowLevel);
 
-        row.getChildren().addAll(leftGroup, spacer, rightGroup);
+        Tooltip.install(row, new Tooltip(String.format("%s%s\n%s · %s · %s%s\nTotal: %s",
+                hasDomain ? domain + "\n" : "", fullDest, scope, proto,
+                app != null ? app.getName() : "Unclassified",
+                conn.getActivity() != null && !conn.getActivity().isBlank() ? " · " + conn.getActivity() : "",
+                formatBytes(conn.getTotalBytes()))));
 
         Separator sep = new Separator();
         sep.setStyle("-fx-background-color: rgba(255, 255, 255, 0.05); -fx-opacity: 0.5;");
 
         wrapper.getChildren().addAll(row, sep);
         return wrapper;
+    }
+
+    /** Rows are rebuilt every refresh; new rows start at the level the last ones settled on. */
+    private int connectionRowLevel = 0;
+    private int domainRowLevel = 0;
+    private int appRowLevel = 0;
+
+    /**
+     * Legend row for a domain: full name -> short registrable name -> app logo,
+     * whichever fits. The byte count and slice colour are always shown.
+     */
+    private HBox createDomainLegendRow(Circle dot, DomainStat d, String fontSize, String bytesColor) {
+        String domain = d.getDomain() != null ? d.getDomain() : "?";
+        String shortName = registrableDomain(domain);
+        com.tracix.analytics.app.AppInfo app = com.tracix.analytics.app.ApplicationClassifier.classifyDomain(domain);
+
+        Label fullName = new Label(domain);
+        fullName.setStyle("-fx-text-fill: #FFFFFF; -fx-font-size: " + fontSize + "; -fx-font-weight: 600;");
+        fullName.setMinWidth(Region.USE_PREF_SIZE);
+        Label shortLabel = new Label(shortName);
+        shortLabel.setStyle(fullName.getStyle());
+        shortLabel.setMinWidth(Region.USE_PREF_SIZE);
+        Label logo = appLogo(app != null ? app.getMonogram() : getAppMonogram(shortName),
+                app != null ? app.getColorHex() : "#64748B", 18);
+
+        Label bytesLabel = new Label(formatBytes(d.getTotalBytes()));
+        bytesLabel.setStyle("-fx-text-fill: " + bytesColor + "; -fx-font-size: 11px; -fx-font-weight: bold; -fx-font-family: monospace;");
+        bytesLabel.setMinWidth(Region.USE_PREF_SIZE);
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        HBox row = new HBox(6);
+        row.setAlignment(Pos.CENTER_LEFT);
+        AdaptiveRow adaptive = AdaptiveRow.of(row);
+        Node name = shortName.equals(domain)
+                ? adaptive.part(fullName, logo)
+                : adaptive.part(fullName, shortLabel, logo);
+        row.getChildren().addAll(dot, name, spacer, bytesLabel);
+        adaptive.onLevelChanged(level -> domainRowLevel = level).install(domainRowLevel);
+        Tooltip.install(row, new Tooltip(domain
+                + (app != null ? "\n" + app.getName() : "")
+                + "\nBandwidth: " + formatBytes(d.getTotalBytes())));
+        return row;
+    }
+
+    /** "cdn3.eu.netflix.com" -> "netflix.com"; keeps "bbc.co.uk"-style suffixes. IPs unchanged. */
+    static String registrableDomain(String domain) {
+        if (domain == null) return "";
+        String d = domain.endsWith(".") ? domain.substring(0, domain.length() - 1) : domain;
+        if (d.indexOf(':') >= 0 || d.matches("[0-9.]+")) return d; // IP address
+        String[] labels = d.split("\\.");
+        if (labels.length <= 2) return d;
+        String last = labels[labels.length - 1];
+        String second = labels[labels.length - 2];
+        boolean countrySecondLevel = last.length() == 2 && second.length() <= 3; // co.uk, com.au, ac.in
+        int keep = countrySecondLevel ? 3 : 2;
+        return String.join(".", java.util.Arrays.copyOfRange(labels, labels.length - keep, labels.length));
+    }
+
+    private static String linkScope(String ip) {
+        if (ip == null) return "WAN";
+        if (com.tracix.security.detectors.BeaconDetector.isMulticastOrBroadcast(ip)) return "MCAST";
+        return com.tracix.utils.NetworkUtils.isLocalIp(ip) ? "LAN" : "WAN";
+    }
+
+    /** A small rounded logo tile with the app's monogram in its brand colour. */
+    static Label appLogo(String monogram, String colorHex, double size) {
+        String color = colorHex != null && colorHex.startsWith("#") && colorHex.length() == 7 ? colorHex : "#64748B";
+        Label logo = new Label(monogram == null || monogram.isBlank() ? "?" : monogram);
+        logo.setMinSize(size, size);
+        logo.setPrefSize(size, size);
+        logo.setMaxSize(size, size);
+        logo.setAlignment(Pos.CENTER);
+        logo.setStyle(String.format("-fx-background-color: %s26; -fx-text-fill: %s; -fx-font-size: %.1fpx; -fx-font-weight: 900; "
+                + "-fx-background-radius: 5px; -fx-border-color: %s66; -fx-border-radius: 5px; -fx-border-width: 1px; -fx-padding: 0;",
+                color, color, size * 0.42, color));
+        return logo;
     }
 
     private static String compactIpAddress(String ip) {

@@ -92,7 +92,7 @@ public class HostManager {
     private void enforceHostCapacity() {
         List<HostStat> uniqueHosts = new ArrayList<>(new HashSet<>(hosts.values()));
         if (uniqueHosts.size() >= MAX_HOSTS) {
-            uniqueHosts.sort((left, right) -> Long.compare(left.getTotalBytes(), right.getTotalBytes()));
+            com.tracix.utils.LiveSort.sortAscending(uniqueHosts, HostStat::getTotalBytes);
             int toRemove = Math.min(200, uniqueHosts.size());
             for (int i = 0; i < toRemove; i++) {
                 HostStat removed = uniqueHosts.get(i);
@@ -200,7 +200,7 @@ public class HostManager {
         hostList.removeIf(h -> !h.isConfirmed() && h.getUploadBytes() == 0 &&
                 (h.getMacAddress() == null || h.getMacAddress().equals("-") || h.getMacAddress().isEmpty()));
         // Sort by total bandwidth descending
-        hostList.sort((h1, h2) -> Long.compare(h2.getTotalBytes(), h1.getTotalBytes()));
+        com.tracix.utils.LiveSort.sortDescending(hostList, HostStat::getTotalBytes);
         return hostList;
     }
 

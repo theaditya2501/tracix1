@@ -137,13 +137,17 @@ public class DashboardController {
     private volatile ScheduledFuture<?> automaticDiscoveryTask;
 
     // Bounded UI Ring Buffer Limit & AI Gatekeeping
-    private final BlockingQueue<CapturedPacket> uiPacketBuffer = new ArrayBlockingQueue<>(5_000);
+    // ~10 s of 10k pkt/s traffic. Rows are compact (raw bytes only).
+    private final BlockingQueue<CapturedPacket> uiPacketBuffer = new ArrayBlockingQueue<>(100_000);
+    private static final int UI_MAX_ROWS_PER_TICK = 20_000;
+    private int suspendedTicks; // JavaFX thread only
     private final AtomicLong omittedFromLiveView = new AtomicLong(0);
     private final AtomicBoolean aiRequestInProgress = new AtomicBoolean(false);
     private volatile boolean uiSuspended;
     private Timeline uiBatchTimeline;
     private ObservableList<CapturedPacket> boundPacketList;
     private volatile List<Connection> activeConnsSnapshot = null;
+    private long connsSnapshotAtNanos; // guarded by pipelineLock
 
     public DashboardController() {
         this.aiEngine = new AIEngine();
@@ -308,14 +312,22 @@ public class DashboardController {
         statisticsService.addPacket(capturedPacket);
         analyticsService.processPacket(capturedPacket);
 
-        // Throttled snapshot to eliminate per-packet list allocation overhead
-        if (count % 25 == 0 || activeConnsSnapshot == null) {
+        // Only the time-based sweeps (beaconing, exfiltration) read this list,
+        // so copy the connection table twice a second rather than per N packets.
+        long nowNanos = System.nanoTime();
+        if (activeConnsSnapshot == null || nowNanos - connsSnapshotAtNanos >= 500_000_000L) {
             activeConnsSnapshot = analyticsService.getActiveConnections();
+            connsSnapshotAtNanos = nowNanos;
         }
         securityService.processPacket(capturedPacket, activeConnsSnapshot);
 
-        // Preserve the newest live rows under UI pressure. The complete stream is
-        // already on disk and this condition is exposed in the counter tooltip.
+        // Analysis is done: keep only the raw frame bytes for the table. The
+        // parsed object graph is rebuilt on demand (details, hex, export).
+        capturedPacket.compact();
+
+        // The UI queue is sized for several seconds of heavy traffic; rows are
+        // only dropped here if the JavaFX thread is stalled for that long. The
+        // complete stream is on disk and drops are shown in the counter tooltip.
         if (!uiPacketBuffer.offer(capturedPacket)) {
             uiPacketBuffer.poll();
             omittedFromLiveView.incrementAndGet();
@@ -329,7 +341,7 @@ public class DashboardController {
         if (uiBatchTimeline != null) {
             uiBatchTimeline.stop();
         }
-        uiBatchTimeline = new Timeline(new KeyFrame(Duration.millis(300), e -> flushUiBatch(packetList)));
+        uiBatchTimeline = new Timeline(new KeyFrame(Duration.millis(250), e -> flushUiBatch(packetList)));
         uiBatchTimeline.setCycleCount(Animation.INDEFINITE);
         uiBatchTimeline.play();
     }
@@ -338,46 +350,31 @@ public class DashboardController {
     private void flushUiBatch(ObservableList<CapturedPacket> packetList) {
         if (packetList == null || uiPacketBuffer.isEmpty()) return;
 
-        // Keep capture, analytics, threat detection, and the PCAP archive active
-        // while the window is minimized, but do not mutate a JavaFX TableView
-        // that cannot be seen. Retaining only a small recent tail also prevents a
-        // large render burst when the window is restored.
-        if (uiSuspended) {
-            trimUiPacketBuffer(300);
+        // While minimized nothing is rendered, so batch less often (~2 s) but
+        // keep every packet: the table is complete when the window is restored.
+        if (uiSuspended && (++suspendedTicks % 8) != 0
+                && uiPacketBuffer.remainingCapacity() > UI_MAX_ROWS_PER_TICK) {
             return;
         }
 
-        // Under normal traffic every queued row is displayed. During a burst,
-        // aggressively drain the UI queue but retain only its newest rows. Raw
-        // packets are still archived and every packet still reaches analytics;
-        // only the live TableView is sampled to keep JavaFX responsive.
-        int pending = uiPacketBuffer.size();
-        boolean underPressure = pending > 1_000;
-        int drainLimit = underPressure ? Math.min(pending, 2_000) : 400;
-        int displayLimit = underPressure ? 300 : drainLimit;
-        java.util.ArrayDeque<CapturedPacket> newest = new java.util.ArrayDeque<>(displayLimit);
-        CapturedPacket p;
-        int drained = 0;
-        while (drained < drainLimit && (p = uiPacketBuffer.poll()) != null) {
-            if (newest.size() == displayLimit) {
-                newest.removeFirst();
-            }
-            newest.addLast(p);
-            drained++;
-        }
-
-        int coalesced = drained - newest.size();
-        if (coalesced > 0) omittedFromLiveView.addAndGet(coalesced);
-        List<CapturedPacket> batch = new ArrayList<>(newest);
+        // Every packet is shown: drain the queue in one bulk add per tick (a
+        // single list-change event), capped so one tick can't freeze the UI.
+        // Anything left over is picked up on the next tick.
+        List<CapturedPacket> batch = new ArrayList<>(Math.min(uiPacketBuffer.size(), UI_MAX_ROWS_PER_TICK));
+        uiPacketBuffer.drainTo(batch, UI_MAX_ROWS_PER_TICK);
 
         if (!batch.isEmpty()) {
             int maxLimit = ConfigLoader.getMaxPacketsInUi();
             if (maxLimit > 0) {
+                if (batch.size() > maxLimit) {
+                    omittedFromLiveView.addAndGet(batch.size() - maxLimit);
+                    batch = batch.subList(batch.size() - maxLimit, batch.size());
+                }
                 int currentSize = packetList.size();
                 int overflow = (currentSize + batch.size()) - maxLimit;
                 if (overflow > 0) {
                     int removeCount = Math.min(overflow, currentSize);
-                    packetList.subList(0, removeCount).clear();
+                    packetList.remove(0, removeCount);
                 }
             }
             packetList.addAll(batch);
@@ -385,25 +382,11 @@ public class DashboardController {
     }
 
     /**
-     * Suspends only presentation work. Packet capture and background analysis
-     * continue normally. On restore, discard any stale UI backlog and show the
-     * newest packets on the next lightweight batch.
+     * Reduces presentation work while the window is minimized. Capture,
+     * analysis and the packet table all stay complete.
      */
     public void setUiSuspended(boolean suspended) {
-        if (!suspended) {
-            trimUiPacketBuffer(300);
-        }
         uiSuspended = suspended;
-    }
-
-    private void trimUiPacketBuffer(int retainNewest) {
-        int removed = 0;
-        while (uiPacketBuffer.size() > retainNewest && uiPacketBuffer.poll() != null) {
-            removed++;
-        }
-        if (removed > 0) {
-            omittedFromLiveView.addAndGet(removed);
-        }
     }
 
     public void importPcap(File file, Label toolbarStatusLabel, StatusBarView statusBar, Button startButton, Button stopButton, Button pauseButton, Button resumeButton, ObservableList<CapturedPacket> packetList) {
@@ -750,9 +733,8 @@ public class DashboardController {
                 .filter(HostStat::isConfirmed)
                 .filter(host -> !host.getIp().contains(":"))
                 .filter(host -> com.tracix.utils.NetworkUtils.isDirectlyConnectedHost(host.getIp(), discoveryLocalIp))
-                .sorted((left, right) -> Long.compare(right.getPacketCount(), left.getPacketCount()))
-                .limit(64)
-                .toList();
+                .collect(java.util.stream.Collectors.collectingAndThen(java.util.stream.Collectors.toList(),
+                        hosts -> com.tracix.utils.LiveSort.topDescending(hosts, HostStat::getPacketCount, 64)));
         for (HostStat target : targets) {
             ActiveOsScanService.scanHost(target, discoveryLocalIp, statusCallback);
         }
@@ -777,7 +759,7 @@ public class DashboardController {
 
                 long now = System.currentTimeMillis();
                 long rescanAfter = TimeUnit.MINUTES.toMillis(15);
-                analyticsService.getActiveHosts().stream()
+                List<HostStat> due = analyticsService.getActiveHosts().stream()
                         .filter(HostStat::isConfirmed)
                         .filter(host -> !host.getIp().contains(":"))
                         .filter(host -> com.tracix.utils.NetworkUtils.isDirectlyConnectedHost(host.getIp(), localIp))
@@ -786,8 +768,8 @@ public class DashboardController {
                             Long previous = automaticScanTimes.get(key);
                             return previous == null || now - previous >= rescanAfter;
                         })
-                        .sorted((left, right) -> Long.compare(right.getPacketCount(), left.getPacketCount()))
-                        .limit(8)
+                        .toList();
+                com.tracix.utils.LiveSort.topDescending(due, HostStat::getPacketCount, 8)
                         .forEach(host -> {
                             automaticScanTimes.put(automaticScanKey(host), now);
                             ActiveOsScanService.scanHost(host, localIp, null);

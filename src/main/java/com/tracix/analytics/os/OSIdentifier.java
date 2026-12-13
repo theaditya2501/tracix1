@@ -83,6 +83,7 @@ public class OSIdentifier {
     }
 
     private void identifyLocalComputer(HostStat host) {
+        if ("This Computer".equals(host.getDeviceType())) return; // already identified
         if (!com.tracix.utils.NetworkUtils.isLocalInterfaceAddress(host.getIp())) return;
         try {
             String hostname = System.getenv("COMPUTERNAME");
@@ -290,7 +291,7 @@ public class OSIdentifier {
                 if (helloInfo.getClientFamily() != null) {
                     host.setClientFamily(helloInfo.getClientFamily());
                     host.addOsEvidence(String.format("• TLS ClientHello JA3 Fingerprint: %s (%s)",
-                            helloInfo.getJa3Hash().substring(0, Math.min(10, helloInfo.getJa3Hash().length())) + "...",
+                            helloInfo.getJa3Hash(),
                             helloInfo.getClientFamily()));
                 }
             }
@@ -325,7 +326,7 @@ public class OSIdentifier {
         if (ua == null) return false;
         String lower = ua.toLowerCase(Locale.ROOT);
 
-        host.addOsEvidence("• HTTP User-Agent Header: " + (ua.length() > 60 ? ua.substring(0, 57) + "..." : ua));
+        host.addOsEvidence("• HTTP User-Agent Header: " + (ua.length() > 300 ? ua.substring(0, 300) + "…" : ua));
 
         if (lower.contains("windows nt 10.0")) {
             host.setOperatingSystem("Windows 11 / 10", 3,

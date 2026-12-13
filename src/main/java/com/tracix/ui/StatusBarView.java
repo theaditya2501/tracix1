@@ -132,7 +132,6 @@ public class StatusBarView {
             String content = lastWifiSummary.substring(5).trim();
             int parenIdx = content.indexOf('(');
             String ssid = parenIdx > 0 ? content.substring(0, parenIdx).trim() : content;
-            if (ssid.length() > 28) ssid = ssid.substring(0, 26) + "…";
 
             String lower = lastIfaceName.toLowerCase(Locale.ROOT);
             if (lower.contains("wi-fi") || lower.contains("wireless") || lower.contains("wlan")) {
@@ -168,6 +167,6 @@ public class StatusBarView {
         if (lower.contains("ethernet") || lower.contains("gigabit")) {
             return "Ethernet";
         }
-        return name.length() > 28 ? name.substring(0, 26) + "…" : name;
+        return name;
     }
 }

@@ -101,9 +101,9 @@ public class ConfigLoader {
             // The complete stream is archived to PCAP. Keep only a recent window
             // of raw packet objects in JavaFX to prevent long captures exhausting
             // the application heap.
-            return Integer.parseInt(props.getProperty("ui.max.packets", "10000"));
+            return Integer.parseInt(props.getProperty("ui.max.packets", "100000"));
         } catch (Exception e) {
-            return 10000;
+            return 100000;
         }
     }
     /** Maximum number of session capture archives kept in ~/.tracix/captures (including the active one). */
@@ -128,8 +128,18 @@ public class ConfigLoader {
     public static String getExportFolder() { return props.getProperty("reports.export.folder", System.getProperty("user.home")); }
 
     // Startup Settings
-    public static boolean isAutoStartEnabled() { return "true".equalsIgnoreCase(props.getProperty("startup.auto.start", "false")); }
-    public static String getPreferredInterface() { return props.getProperty("startup.preferred.interface", ""); }
+    public static boolean isAutoStartEnabled() { return "true".equalsIgnoreCase(setting("startup.auto.start", "false")); }
+    public static String getPreferredInterface() { return setting("startup.preferred.interface", ""); }
+
+    /**
+     * A JVM system property {@code -Dtracix.<key>=value} overrides the saved
+     * setting for this run only (used for automated/headless launches), without
+     * touching the user's settings file.
+     */
+    private static String setting(String key, String defaultValue) {
+        String override = System.getProperty("tracix." + key);
+        return override != null ? override : props.getProperty(key, defaultValue);
+    }
     public static boolean isPassiveDnsEnabled() { return "true".equalsIgnoreCase(props.getProperty("dns.passive.resolution", "true")); }
     public static boolean isActiveDiscoveryEnabled() { return "true".equalsIgnoreCase(props.getProperty("discovery.active.enabled", "false")); }
 
