@@ -282,7 +282,16 @@ public class AnalyticsView {
         Label placeholderApps = new Label("Awaiting network telemetry...");
         placeholderApps.setStyle("-fx-text-fill: #64748B; -fx-font-size: 12px;");
         topAppsList.getChildren().add(placeholderApps);
-        appsCard.getChildren().add(topAppsList);
+
+        ScrollPane topAppsScroll = new ScrollPane(topAppsList);
+        topAppsScroll.setFitToWidth(true);
+        topAppsScroll.setStyle("-fx-background: transparent; -fx-background-color: transparent;");
+        topAppsScroll.setMinHeight(0);
+        topAppsScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        topAppsScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        VBox.setVgrow(topAppsScroll, Priority.ALWAYS);
+
+        appsCard.getChildren().add(topAppsScroll);
         grid.add(appsCard, 5, 2, 4, 1);
 
         // Priority 9: Security Intelligence
@@ -614,14 +623,15 @@ public class AnalyticsView {
 
             String badgeLetters = stat.monogram != null ? stat.monogram : getAppMonogram(stat.name);
             Label badgeLabel = new Label(badgeLetters);
-            badgeLabel.setMinWidth(28);
-            badgeLabel.setPrefWidth(28);
+            double badgeWidth = badgeLetters.length() > 2 ? 36 : 30;
+            badgeLabel.setMinWidth(badgeWidth);
+            badgeLabel.setPrefWidth(badgeWidth);
             badgeLabel.setMinHeight(28);
             badgeLabel.setPrefHeight(28);
             badgeLabel.setAlignment(Pos.CENTER);
 
             String accentColor = stat.color != null ? stat.color : getCategoryColor(stat.category);
-            badgeLabel.setStyle(String.format("-fx-background-color: %s22; -fx-text-fill: %s; -fx-font-size: 10px; -fx-font-weight: 900; -fx-background-radius: 6px; -fx-border-color: %s66; -fx-border-radius: 6px; -fx-border-width: 1px;", accentColor, accentColor, accentColor));
+            badgeLabel.setStyle(String.format("-fx-background-color: %s22; -fx-text-fill: %s; -fx-font-size: 9.5px; -fx-font-weight: 900; -fx-background-radius: 6px; -fx-border-color: %s66; -fx-border-radius: 6px; -fx-border-width: 1px;", accentColor, accentColor, accentColor));
 
             Label nameLabel = new Label(stat.name);
             nameLabel.setStyle("-fx-text-fill: #F8FAFC; -fx-font-weight: bold; -fx-font-size: 13px;");
