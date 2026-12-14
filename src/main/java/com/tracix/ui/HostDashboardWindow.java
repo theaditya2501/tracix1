@@ -838,33 +838,228 @@ public class HostDashboardWindow {
         VBox activityBox = new VBox(14);
         activityBox.setPadding(new Insets(16));
 
+        // Application Usage & Time Periods (Aggregated per Application + Call Flag)
+        VBox appUsageCard = createCard("Application Usage, Time Periods & Call Flags");
+        record HostAppUsage(
+                String name,
+                String category,
+                long firstSeen,
+                long lastSeen,
+                long uploadBytes,
+                long downloadBytes,
+                int packets,
+                boolean callDetected,
+                String activitySummary,
+                String domains
+        ) {
+            long totalBytes() { return uploadBytes + downloadBytes; }
+            String fromTime() {
+                return firstSeen > 0
+                        ? java.time.LocalTime.ofInstant(java.time.Instant.ofEpochMilli(firstSeen), java.time.ZoneId.systemDefault())
+                                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+                        : "-";
+            }
+            String toTime() {
+                return lastSeen > 0
+                        ? java.time.LocalTime.ofInstant(java.time.Instant.ofEpochMilli(lastSeen), java.time.ZoneId.systemDefault())
+                                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+                        : "-";
+            }
+            String durationText() {
+                if (firstSeen <= 0 || lastSeen <= firstSeen) return "1s";
+                long secs = Math.max(1, (lastSeen - firstSeen) / 1000);
+                long mins = secs / 60;
+                long rem = secs % 60;
+                return mins > 0 ? mins + "m " + rem + "s" : secs + "s";
+            }
+        }
+
+        class AppUsageAcc {
+            String name;
+            String category = "Network";
+            long firstSeen = Long.MAX_VALUE;
+            long lastSeen = 0;
+            long uploadBytes = 0;
+            long downloadBytes = 0;
+            int packets = 0;
+            boolean callDetected = false;
+            final java.util.LinkedHashSet<String> activities = new java.util.LinkedHashSet<>();
+            final java.util.LinkedHashSet<String> domains = new java.util.LinkedHashSet<>();
+        }
+
+        Map<String, AppUsageAcc> appAccMap = new java.util.LinkedHashMap<>();
+        List<Session> hostSessions = allSessions.stream().filter(s -> host.getIp().equals(s.getHostIp())).toList();
+        for (Session s : hostSessions) {
+            com.tracix.analytics.app.AppInfo app = s.getAppInfo();
+            String appName = app != null ? app.getName()
+                    : (s.getActivity() != null && !s.getActivity().isBlank() ? s.getActivity() : "Web / Unclassified");
+            AppUsageAcc acc = appAccMap.computeIfAbsent(appName, k -> {
+                AppUsageAcc a = new AppUsageAcc();
+                a.name = k;
+                if (app != null) a.category = app.getCategory();
+                return a;
+            });
+            acc.firstSeen = Math.min(acc.firstSeen, s.getStartTime());
+            acc.lastSeen = Math.max(acc.lastSeen, s.getLastSeen());
+            acc.uploadBytes += s.getUploadBytes();
+            acc.downloadBytes += s.getDownloadBytes();
+            acc.packets += s.getPacketCount();
+            if (s.isCallActivity()) acc.callDetected = true;
+            if (s.getActivity() != null && !s.getActivity().isBlank()) acc.activities.add(s.getActivity());
+            if (s.getDomain() != null && !s.getDomain().isBlank() && !s.getDomain().equals(host.getIp())) {
+                acc.domains.add(s.getDomain());
+            }
+        }
+        // Also include STUN / VoIP / app-tagged flows from active connections if not already in sessions
+        for (Connection conn : allConnections) {
+            if (!conn.getSourceIp().equals(host.getIp()) && !conn.getDestinationIp().equals(host.getIp())) continue;
+            com.tracix.analytics.app.AppInfo app = conn.getApplication();
+            String appName = app != null ? app.getName() : null;
+            if (appName == null) continue;
+            AppUsageAcc acc = appAccMap.computeIfAbsent(appName, k -> {
+                AppUsageAcc a = new AppUsageAcc();
+                a.name = k;
+                a.category = app.getCategory();
+                return a;
+            });
+            if (acc.firstSeen == Long.MAX_VALUE) acc.firstSeen = conn.getFirstSeen();
+            else acc.firstSeen = Math.min(acc.firstSeen, conn.getFirstSeen());
+            acc.lastSeen = Math.max(acc.lastSeen, conn.getLastSeen());
+            if ("STUN".equalsIgnoreCase(conn.getProtocol()) || "SIP".equalsIgnoreCase(conn.getProtocol())) {
+                acc.callDetected = true;
+                acc.activities.add("VoIP / Media Call (" + conn.getProtocol() + ")");
+            }
+            if (conn.getDomain() != null && !conn.getDomain().isBlank()) acc.domains.add(conn.getDomain());
+        }
+        // Ensure any host.getApplicationBytes() entries without a Session are still listed
+        for (Map.Entry<String, Long> entry : host.getApplicationBytes().entrySet()) {
+            appAccMap.computeIfAbsent(entry.getKey(), k -> {
+                AppUsageAcc a = new AppUsageAcc();
+                a.name = k;
+                a.firstSeen = host.getFirstSeenMillis();
+                a.lastSeen = host.getLastSeenMillis();
+                a.downloadBytes = entry.getValue();
+                return a;
+            });
+        }
+
+        List<HostAppUsage> appUsageRows = appAccMap.values().stream()
+                .map(a -> new HostAppUsage(
+                        a.name,
+                        a.category,
+                        a.firstSeen == Long.MAX_VALUE ? 0 : a.firstSeen,
+                        a.lastSeen,
+                        a.uploadBytes,
+                        a.downloadBytes,
+                        a.packets,
+                        a.callDetected,
+                        a.activities.isEmpty() ? "-" : String.join(", ", a.activities),
+                        a.domains.isEmpty() ? "-" : String.join(", ", a.domains.stream().limit(4).toList())))
+                .sorted((a, b) -> Long.compare(b.totalBytes(), a.totalBytes()))
+                .toList();
+
+        TableView<HostAppUsage> appUsageTable = new TableView<>(FXCollections.observableArrayList(appUsageRows));
+        appUsageTable.setStyle("-fx-background-color: #070707; -fx-border-color: rgba(255, 255, 255, 0.06); -fx-border-radius: 10px;");
+        appUsageTable.setPrefHeight(200);
+        appUsageTable.setColumnResizePolicy(TableView.UNCONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<HostAppUsage, String> appNameCol = new TableColumn<>("Application");
+        appNameCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().name() + " (" + c.getValue().category() + ")"));
+        appNameCol.setPrefWidth(210);
+
+        TableColumn<HostAppUsage, String> appFlagCol = new TableColumn<>("Call / Activity Flag");
+        appFlagCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().callDetected() ? "CALL DETECTED" : c.getValue().activitySummary()));
+        appFlagCol.setPrefWidth(190);
+        appFlagCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else if ("CALL DETECTED".equals(item)) {
+                    Label badge = new Label("📞 CALL DETECTED");
+                    badge.setStyle("-fx-background-color: rgba(244, 63, 94, 0.22); -fx-text-fill: #FB7185; -fx-border-color: #F43F5E; -fx-border-radius: 4px; -fx-background-radius: 4px; -fx-padding: 2 7; -fx-font-size: 10.5px; -fx-font-weight: 800;");
+                    setGraphic(badge);
+                    setText(null);
+                } else {
+                    setText(item);
+                    setStyle("-fx-text-fill: #E2E8F0; -fx-font-size: 11px;");
+                    setGraphic(null);
+                }
+            }
+        });
+
+        TableColumn<HostAppUsage, String> appFromCol = new TableColumn<>("From");
+        appFromCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().fromTime()));
+        appFromCol.setPrefWidth(80);
+
+        TableColumn<HostAppUsage, String> appToCol = new TableColumn<>("To");
+        appToCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().toTime()));
+        appToCol.setPrefWidth(80);
+
+        TableColumn<HostAppUsage, String> appDurCol = new TableColumn<>("Duration");
+        appDurCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().durationText()));
+        appDurCol.setPrefWidth(80);
+
+        TableColumn<HostAppUsage, String> appTrafficCol = new TableColumn<>("Traffic (Up / Down)");
+        appTrafficCol.setCellValueFactory(c -> new SimpleStringProperty(
+                formatBytes(c.getValue().totalBytes()) + " (↑ " + formatBytes(c.getValue().uploadBytes()) + " / ↓ " + formatBytes(c.getValue().downloadBytes()) + ")"));
+        appTrafficCol.setPrefWidth(210);
+
+        TableColumn<HostAppUsage, String> appDomainsCol = new TableColumn<>("Domains");
+        appDomainsCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().domains()));
+        appDomainsCol.setPrefWidth(220);
+
+        appUsageTable.getColumns().addAll(appNameCol, appFlagCol, appFromCol, appToCol, appDurCol, appTrafficCol, appDomainsCol);
+        TableHeaderWidths.fitHeaders(appUsageTable);
+        appUsageCard.getChildren().add(appUsageTable);
+
         // Application Sessions Table
         VBox sessionsCard = createCard("Inferred Application Sessions");
         TableView<Session> behaviorTable = new TableView<>();
         behaviorTable.setStyle("-fx-background-color: #070707; -fx-border-color: rgba(255, 255, 255, 0.06); -fx-border-radius: 10px;");
-        behaviorTable.setPrefHeight(160);
-        ObservableList<Session> sessionData = FXCollections.observableArrayList(
-                allSessions.stream().filter(s -> host.getIp().equals(s.getHostIp())).toList()
-        );
+        behaviorTable.setPrefHeight(180);
+        behaviorTable.setColumnResizePolicy(TableView.UNCONSTRAINED_RESIZE_POLICY);
+        ObservableList<Session> sessionData = FXCollections.observableArrayList(hostSessions);
         behaviorTable.setItems(sessionData);
 
+        TableColumn<Session, String> sAppCol = new TableColumn<>("Application");
+        sAppCol.setCellValueFactory(c -> new SimpleStringProperty(
+                c.getValue().getAppInfo() != null ? c.getValue().getAppInfo().getName() : "-"));
+        sAppCol.setPrefWidth(130);
+
         TableColumn<Session, String> actCol = new TableColumn<>("Inferred Activity");
-        actCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getActivity()));
-        actCol.setPrefWidth(180);
+        actCol.setCellValueFactory(c -> new SimpleStringProperty(
+                (c.getValue().isCallActivity() ? "📞 " : "") + c.getValue().getActivity()));
+        actCol.setPrefWidth(210);
 
         TableColumn<Session, String> sDomCol = new TableColumn<>("Domain");
         sDomCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getDomain()));
-        sDomCol.setPrefWidth(200);
+        sDomCol.setPrefWidth(190);
+
+        TableColumn<Session, String> sFromCol = new TableColumn<>("From");
+        sFromCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getStartTimeString()));
+        sFromCol.setPrefWidth(80);
+
+        TableColumn<Session, String> sToCol = new TableColumn<>("To");
+        sToCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getLastSeenString()));
+        sToCol.setPrefWidth(80);
 
         TableColumn<Session, String> sDurCol = new TableColumn<>("Duration");
         sDurCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getDurationSeconds() + "s"));
-        sDurCol.setPrefWidth(90);
+        sDurCol.setPrefWidth(80);
 
         TableColumn<Session, Number> sBytesCol = new TableColumn<>("Total Bytes");
         sBytesCol.setCellValueFactory(c -> new SimpleLongProperty(c.getValue().getTotalBytes()));
         sBytesCol.setPrefWidth(110);
 
-        behaviorTable.getColumns().addAll(actCol, sDomCol, sDurCol, sBytesCol);
+        TableColumn<Session, String> sStateCol = new TableColumn<>("State");
+        sStateCol.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().getState().name()));
+        sStateCol.setPrefWidth(80);
+
+        behaviorTable.getColumns().addAll(sAppCol, actCol, sDomCol, sFromCol, sToCol, sDurCol, sBytesCol, sStateCol);
+        TableHeaderWidths.fitHeaders(behaviorTable);
         sessionsCard.getChildren().add(behaviorTable);
 
         // Connections Table
@@ -926,7 +1121,7 @@ public class HostDashboardWindow {
         }
         domainsCard.getChildren().add(domainsList);
 
-        activityBox.getChildren().addAll(sessionsCard, connsCard, domainsCard);
+        activityBox.getChildren().addAll(appUsageCard, sessionsCard, connsCard, domainsCard);
         ScrollPane activityScroll = new ScrollPane(activityBox);
         activityScroll.setFitToWidth(true);
         activityScroll.setStyle("-fx-background: #080808; -fx-background-color: #080808;");

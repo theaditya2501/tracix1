@@ -116,7 +116,34 @@ public class Session {
     public AppInfo getAppInfo() { return appInfo; }
     public void setAppInfo(AppInfo appInfo) { this.appInfo = appInfo; }
 
+    private static final java.time.format.DateTimeFormatter TIME_FMT =
+            java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss");
+
     public long getDurationSeconds() {
         return Math.max(1, (lastSeen - startTime) / 1000);
+    }
+
+    public String getStartTimeString() {
+        return java.time.LocalTime.ofInstant(
+                java.time.Instant.ofEpochMilli(startTime), java.time.ZoneId.systemDefault()).format(TIME_FMT);
+    }
+
+    public String getLastSeenString() {
+        return java.time.LocalTime.ofInstant(
+                java.time.Instant.ofEpochMilli(lastSeen), java.time.ZoneId.systemDefault()).format(TIME_FMT);
+    }
+
+    public boolean isCallActivity() {
+        String act = activity != null ? activity.toLowerCase(java.util.Locale.ROOT) : "";
+        if (act.contains("call") || act.contains("voip") || act.contains("meeting") || act.contains("video conference")) {
+            return true;
+        }
+        String appName = appInfo != null ? appInfo.getName() : "";
+        if ("WhatsApp".equals(appName) || "Discord".equals(appName) || "Zoom".equals(appName)
+                || "Microsoft Teams".equals(appName) || "Google Meet".equals(appName) || "Telegram".equals(appName)) {
+            double upRate = uploadBytes / (double) Math.max(1, getDurationSeconds());
+            return uploadBytes > 100_000 && downloadBytes > 100_000 && upRate > 6_000;
+        }
+        return false;
     }
 }
