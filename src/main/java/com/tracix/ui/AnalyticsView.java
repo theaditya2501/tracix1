@@ -80,8 +80,10 @@ public class AnalyticsView {
 
     // Map to track connection history for sparklines
     private final Map<String, Long> lastConnBytes = new HashMap<>();
+    private final Function<String, String> domainResolver;
 
     public AnalyticsView(Function<String, String> domainResolver) {
+        this.domainResolver = domainResolver;
         grid = new GridPane();
         grid.setHgap(12);
         grid.setVgap(12);
@@ -515,18 +517,94 @@ public class AnalyticsView {
         if (lastConnBytes.size() > 200) {
             lastConnBytes.clear();
         }
-        com.tracix.utils.LiveSort.sortDescending(connections, Connection::getTotalBytes);
-        for (Connection conn : connections.stream().limit(15).toList()) {
 
-            // Calculate live traffic rate (bytes/sec) for the sparkline
-            long currentBytes = conn.getTotalBytes();
-            long lastBytes = lastConnBytes.getOrDefault(conn.getDestinationIp(), currentBytes);
+        // Aggregate connections by resolved name (never show raw IPs or duplicate names)
+        class NamedFlowGroup {
+            String displayName;
+            boolean isDomain;
+            Connection representative;
+            long totalBytes;
+        }
+
+        Map<String, NamedFlowGroup> grouped = new java.util.LinkedHashMap<>();
+        for (Connection conn : connections) {
+            String resolvedDomain = resolveDomainName(conn);
+            String displayName;
+            boolean isDomain = false;
+            if (resolvedDomain != null) {
+                displayName = resolvedDomain;
+                isDomain = true;
+            } else if (conn.getApplication() != null && conn.getApplication().getName() != null
+                    && !conn.getApplication().getName().isBlank()) {
+                displayName = conn.getApplication().getName();
+            } else if (conn.getServiceName() != null && !conn.getServiceName().isBlank()
+                    && !"Unknown".equalsIgnoreCase(conn.getServiceName())
+                    && !looksLikeIp(conn.getServiceName())) {
+                displayName = conn.getServiceName();
+            } else {
+                continue; // skip unnamed raw-IP flows
+            }
+
+            String key = displayName.toLowerCase(Locale.ROOT);
+            NamedFlowGroup group = grouped.get(key);
+            if (group == null) {
+                group = new NamedFlowGroup();
+                group.displayName = displayName;
+                group.isDomain = isDomain;
+                group.representative = conn;
+                group.totalBytes = conn.getTotalBytes();
+                grouped.put(key, group);
+            } else {
+                group.totalBytes += conn.getTotalBytes();
+                if (conn.getTotalBytes() > group.representative.getTotalBytes()) {
+                    group.representative = conn;
+                }
+            }
+        }
+
+        if (grouped.isEmpty()) {
+            Label noNamed = new Label("Awaiting named domain or service flows...");
+            noNamed.setStyle("-fx-text-fill: #64748B; -fx-font-size: 12px;");
+            connectionsList.getChildren().add(noNamed);
+            return;
+        }
+
+        List<NamedFlowGroup> sorted = new ArrayList<>(grouped.values());
+        sorted.sort((a, b) -> Long.compare(b.totalBytes, a.totalBytes));
+        for (NamedFlowGroup group : sorted.stream().limit(15).toList()) {
+            Connection conn = group.representative;
+            long currentBytes = group.totalBytes;
+            String rateKey = group.displayName.toLowerCase(Locale.ROOT);
+            long lastBytes = lastConnBytes.getOrDefault(rateKey, currentBytes);
             long delta = Math.max(0, currentBytes - lastBytes);
             conn.addTrafficSample((double) delta);
-            lastConnBytes.put(conn.getDestinationIp(), currentBytes);
+            lastConnBytes.put(rateKey, currentBytes);
 
-            connectionsList.getChildren().add(createConnectionRow(conn));
+            connectionsList.getChildren().add(createConnectionRow(conn, group.displayName, group.isDomain, currentBytes));
         }
+    }
+
+    private String resolveDomainName(Connection conn) {
+        String d = conn.getDomain();
+        if (d != null && !d.isBlank() && !d.equals(conn.getDestinationIp()) && !looksLikeIp(d)) {
+            return d;
+        }
+        if (domainResolver != null) {
+            String dstDom = domainResolver.apply(conn.getDestinationIp());
+            if (dstDom != null && !dstDom.isBlank() && !dstDom.equals(conn.getDestinationIp()) && !looksLikeIp(dstDom)) {
+                return dstDom;
+            }
+            String srcDom = domainResolver.apply(conn.getSourceIp());
+            if (srcDom != null && !srcDom.isBlank() && !srcDom.equals(conn.getSourceIp()) && !looksLikeIp(srcDom)) {
+                return srcDom;
+            }
+        }
+        return null;
+    }
+
+    private static boolean looksLikeIp(String value) {
+        if (value == null || value.isBlank()) return false;
+        return value.matches("^(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?$") || value.contains(":");
     }
 
     public void updateBandwidthGraph(long upRate, long downRate, double pktRate) {
@@ -856,7 +934,7 @@ public class AnalyticsView {
         return label;
     }
 
-    private VBox createConnectionRow(Connection conn) {
+    private VBox createConnectionRow(Connection conn, String displayName, boolean hasDomain, long totalBytes) {
         VBox wrapper = new VBox(3);
         wrapper.setPadding(new Insets(0, 0, 3, 0));
 
@@ -870,24 +948,19 @@ public class AnalyticsView {
         com.tracix.analytics.app.AppInfo app = conn.getApplication();
         String rawDestIp = conn.getDestinationIp();
         String fullDest = rawDestIp + ":" + conn.getDestinationPort();
-        String domain = conn.getDomain();
-        boolean hasDomain = domain != null && !domain.isBlank() && !domain.equals(rawDestIp);
         String scope = linkScope(rawDestIp);
         String proto = conn.getProtocol() != null ? conn.getProtocol() : "?";
         String protoColor = getProtocolColor(proto);
 
         // 1. App logo: always shown, it identifies the flow even in a narrow card.
-        String logoText = app != null ? app.getMonogram() : getAppMonogram(hasDomain ? domain : proto);
+        String logoText = app != null ? app.getMonogram() : getAppMonogram(displayName);
         String logoColor = app != null ? app.getColorHex() : "#64748B";
         Label logo = appLogo(logoText, logoColor, 20);
 
-        // 2. Name: the domain when known (more meaningful than an IP), else IP:port.
-        //    Steps down to the short domain ("cdninstagram.com") before anything
-        //    is cut, and is only shortened from the left as a last resort.
-        String nameStyle = "-fx-text-fill: #FFFFFF; -fx-font-size: 11.5px;"
-                + (hasDomain ? " -fx-font-weight: 600;" : " -fx-font-family: monospace;");
-        String fullName = hasDomain ? domain : compactIpAddress(rawDestIp) + ":" + conn.getDestinationPort();
-        String shortName = hasDomain ? registrableDomain(domain) : fullName;
+        // 2. Name: always a domain/app/service name (never raw IP, deduplicated).
+        String nameStyle = "-fx-text-fill: #FFFFFF; -fx-font-size: 11.5px; -fx-font-weight: 600;";
+        String fullName = displayName;
+        String shortName = hasDomain ? registrableDomain(displayName) : displayName;
         Label nameFull = new Label(fullName);
         nameFull.setStyle(nameStyle);
         nameFull.setMinWidth(Region.USE_PREF_SIZE);
@@ -912,7 +985,7 @@ public class AnalyticsView {
         SparklineChart sparkline = new SparklineChart(conn.getTrafficHistorySnapshot(), 50, 14, Color.web("#D6B875"));
 
         // 6. Bytes – always shown in full.
-        Label speedLabel = new Label(formatBytes(conn.getTotalBytes()));
+        Label speedLabel = new Label(formatBytes(totalBytes));
         speedLabel.setStyle("-fx-text-fill: #D6B875; -fx-font-weight: bold; -fx-font-size: 11.5px; -fx-font-family: monospace;");
         speedLabel.setMinWidth(Region.USE_PREF_SIZE);
 
@@ -927,11 +1000,11 @@ public class AnalyticsView {
         row.getChildren().addAll(logo, namePart, nameSpacer, scopePart, protoPart, sparkPart, speedLabel);
         adaptive.onLevelChanged(level -> connectionRowLevel = level).install(connectionRowLevel);
 
-        Tooltip.install(row, new Tooltip(String.format("%s%s\n%s · %s · %s%s\nTotal: %s",
-                hasDomain ? domain + "\n" : "", fullDest, scope, proto,
+        Tooltip.install(row, new Tooltip(String.format("%s\n%s\n%s · %s · %s%s\nTotal: %s",
+                displayName, fullDest, scope, proto,
                 app != null ? app.getName() : "Unclassified",
                 conn.getActivity() != null && !conn.getActivity().isBlank() ? " · " + conn.getActivity() : "",
-                formatBytes(conn.getTotalBytes()))));
+                formatBytes(totalBytes))));
 
         Separator sep = new Separator();
         sep.setStyle("-fx-background-color: rgba(255, 255, 255, 0.05); -fx-opacity: 0.5;");
