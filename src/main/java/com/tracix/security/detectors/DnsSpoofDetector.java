@@ -41,7 +41,7 @@ public class DnsSpoofDetector implements RuleEngine {
     );
 
     private record PendingDnsQuery(String dnsServerIp, String domain, long timestampMillis) {}
-    private record AnsweredDnsQuery(String dnsServerIp, String domain, String resolvedIp, long timestampMillis) {}
+    private record AnsweredDnsQuery(String dnsServerIp, String domain, Set<String> resolvedIps, long timestampMillis) {}
 
     public DnsSpoofDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -130,6 +130,8 @@ public class DnsSpoofDetector implements RuleEngine {
 
             String dnsServerIp = packet.getSource();
             String queryClientIp = packet.getDestination();
+            AnsweredDnsQuery prevAnswer = recentAnswers.get(queryKey);
+            Set<String> packetResolvedIps = new LinkedHashSet<>();
 
             // Read Answers
             for (int i = 0; i < answerCount; i++) {
@@ -157,28 +159,30 @@ public class DnsSpoofDetector implements RuleEngine {
                     byte[] ipBytes = new byte[4];
                     System.arraycopy(payload, ptr, ipBytes, 0, 4);
                     String resolvedIp = InetAddress.getByAddress(ipBytes).getHostAddress();
+                    packetResolvedIps.add(resolvedIp);
 
-                    AnsweredDnsQuery prevAnswer = recentAnswers.get(queryKey);
                     if (prevAnswer != null && (pktTime - prevAnswer.timestampMillis()) <= 5_000
                             && prevAnswer.domain().equalsIgnoreCase(domain)
-                            && !prevAnswer.resolvedIp().equals(resolvedIp)) {
+                            && !prevAnswer.resolvedIps().contains(resolvedIp)) {
                         threatEngine.addThreat(new Threat(
                                 ThreatType.DNS_SPOOF,
                                 ThreatLevel.CRITICAL,
                                 dnsServerIp,
                                 String.format("Competing DNS responses for %s (TxID 0x%04x) within 5s: %s (from %s) vs %s (from %s).",
-                                        domain, txId, prevAnswer.resolvedIp(), prevAnswer.dnsServerIp(), resolvedIp, dnsServerIp),
+                                        domain, txId, String.join(", ", prevAnswer.resolvedIps()), prevAnswer.dnsServerIp(), resolvedIp, dnsServerIp),
                                 "Investigate active DNS spoofing or cache poisoning on the local network.",
                                 "DNS_RACE_CONDITION:" + domain + ":" + txId,
                                 packet
                         ));
-                    } else if (prevAnswer == null) {
-                        recentAnswers.put(queryKey, new AnsweredDnsQuery(dnsServerIp, domain, resolvedIp, pktTime));
                     }
 
                     analyzeDnsResolution(dnsServerIp, queryClientIp, domain, resolvedIp, packet);
                 }
                 ptr += rdLength;
+            }
+
+            if (prevAnswer == null && !packetResolvedIps.isEmpty()) {
+                recentAnswers.put(queryKey, new AnsweredDnsQuery(dnsServerIp, domain, packetResolvedIps, pktTime));
             }
         } catch (Exception e) {
             // Ignore malformed or truncated packets
