@@ -71,8 +71,10 @@ public class PortScanDetector implements RuleEngine {
             if (udp != null && udp.getHeader() != null) {
                 int srcPort = udp.getHeader().getSrcPort().valueAsInt();
                 int dp = udp.getHeader().getDstPort().valueAsInt();
-                // Ignore common stateless discovery / DNS traffic
-                if (dp != 53 && dp != 67 && dp != 68 && dp != 123 && dp != 1900 && dp != 5353 && dp != 5355
+                // Ignore common stateless discovery / DNS / NetBIOS name-lookup traffic
+                boolean isNetBiosLookup = (srcPort == 137 && dp == 137) || (srcPort == 138 && dp == 138);
+                if (!isNetBiosLookup
+                        && dp != 53 && dp != 67 && dp != 68 && dp != 123 && dp != 1900 && dp != 5353 && dp != 5355
                         && srcPort != 53 && srcPort != 5353) {
                     probeType = "UDP";
                     dstPort = dp;
@@ -91,8 +93,9 @@ public class PortScanDetector implements RuleEngine {
                     "PORT_SCAN:" + srcIp + "->" + dstIp,
                     srcIp + " scanned %d ports on " + dstIp + " (" + probeType + ")", packet, srcIp);
 
-            // 2. Network sweep (one port across >= 15 local hosts within 1 minute)
-            if (dstIp != null && com.tracix.utils.NetworkUtils.isLocalIp(dstIp)) {
+            // 2. Network sweep (one port across >= 15 local unicast hosts within 1 minute)
+            if (dstIp != null && com.tracix.utils.NetworkUtils.isLocalIp(dstIp)
+                    && !BeaconDetector.isMulticastOrBroadcast(dstIp)) {
                 recordNetworkSweep(srcIp, dstIp, dstPort, probeType, now, packet);
             }
 

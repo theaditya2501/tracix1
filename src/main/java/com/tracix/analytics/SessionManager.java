@@ -3,6 +3,7 @@ package com.tracix.analytics;
 import com.tracix.model.CapturedPacket;
 import org.pcap4j.packet.TcpPacket;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -22,11 +23,17 @@ public class SessionManager {
                 }
             });
     private final DomainManager domainManager;
+    private final Clock clock;
     private volatile List<Session> cachedSnapshot = List.of();
     private volatile long lastSnapshotTimeMillis = 0L;
 
     public SessionManager(DomainManager domainManager) {
+        this(domainManager, Clock.systemUTC());
+    }
+
+    public SessionManager(DomainManager domainManager, Clock clock) {
         this.domainManager = domainManager;
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     public void processPacket(CapturedPacket packet) {
@@ -74,7 +81,7 @@ public class SessionManager {
     }
 
     public List<Session> getActiveSessions() {
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         if (now - lastSnapshotTimeMillis < SNAPSHOT_INTERVAL_MS && !cachedSnapshot.isEmpty()) {
             return cachedSnapshot;
         }

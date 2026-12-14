@@ -39,6 +39,72 @@ class Round3SecurityDetectorsTest {
         return new CapturedPacket(1, "12:00:00", src, "40000", dst, String.valueOf(dstPort), "TCP", "probe", raw.length(), raw, ts);
     }
 
+    private static CapturedPacket udpProbe(String src, String dst, int srcPort, int dstPort, Instant ts) throws Exception {
+        Inet4Address sAddr = (Inet4Address) InetAddress.getByName(src);
+        Inet4Address dAddr = (Inet4Address) InetAddress.getByName(dst);
+        UdpPacket.Builder udp = new UdpPacket.Builder()
+                .srcPort(UdpPort.getInstance((short) srcPort))
+                .dstPort(UdpPort.getInstance((short) dstPort))
+                .srcAddr(sAddr).dstAddr(dAddr)
+                .correctChecksumAtBuild(false).correctLengthAtBuild(true)
+                .payloadBuilder(new UnknownPacket.Builder().rawData(new byte[]{1, 2, 3, 4}));
+        IpV4Packet.Builder ip = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4).tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .ttl((byte) 64).protocol(IpNumber.UDP).srcAddr(sAddr).dstAddr(dAddr)
+                .correctChecksumAtBuild(false).correctLengthAtBuild(true)
+                .payloadBuilder(udp);
+        Packet raw = new EthernetPacket.Builder()
+                .srcAddr(MacAddress.getByName("00:11:22:33:44:55"))
+                .dstAddr(MacAddress.getByName("66:77:88:99:aa:bb"))
+                .type(EtherType.IPV4).payloadBuilder(ip).paddingAtBuild(true).build();
+        return new CapturedPacket(1, "12:00:00", src, String.valueOf(srcPort), dst, String.valueOf(dstPort), "UDP", "probe", raw.length(), raw, ts);
+    }
+
+    private static CapturedPacket dnsMultiAnswerPacket(String src, String dst, int srcPort, int dstPort, int txId, String domain, List<String> answerIps, Instant ts) throws Exception {
+        byte[] labels = encodeDomain(domain);
+        int qLen = labels.length + 4;
+        int aLen = answerIps.size() * (2 + 10 + 4);
+        byte[] dns = new byte[12 + qLen + aLen];
+        dns[0] = (byte) ((txId >> 8) & 0xFF);
+        dns[1] = (byte) (txId & 0xFF);
+        dns[2] = (byte) 0x81;
+        dns[5] = 1;
+        dns[7] = (byte) answerIps.size();
+        System.arraycopy(labels, 0, dns, 12, labels.length);
+        int ptr = 12 + labels.length;
+        dns[ptr + 1] = 1;
+        dns[ptr + 3] = 1;
+        ptr += 4;
+        for (String answerIp : answerIps) {
+            dns[ptr] = (byte) 0xC0;
+            dns[ptr + 1] = 12;
+            dns[ptr + 3] = 1;
+            dns[ptr + 5] = 1;
+            dns[ptr + 11] = 4;
+            byte[] ipBytes = InetAddress.getByName(answerIp).getAddress();
+            System.arraycopy(ipBytes, 0, dns, ptr + 12, 4);
+            ptr += 16;
+        }
+        Inet4Address sAddr = (Inet4Address) InetAddress.getByName(src);
+        Inet4Address dAddr = (Inet4Address) InetAddress.getByName(dst);
+        UdpPacket.Builder udp = new UdpPacket.Builder()
+                .srcPort(UdpPort.getInstance((short) srcPort))
+                .dstPort(UdpPort.getInstance((short) dstPort))
+                .srcAddr(sAddr).dstAddr(dAddr)
+                .correctChecksumAtBuild(false).correctLengthAtBuild(true)
+                .payloadBuilder(new UnknownPacket.Builder().rawData(dns));
+        IpV4Packet.Builder ip = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4).tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .ttl((byte) 64).protocol(IpNumber.UDP).srcAddr(sAddr).dstAddr(dAddr)
+                .correctChecksumAtBuild(false).correctLengthAtBuild(true)
+                .payloadBuilder(udp);
+        Packet raw = new EthernetPacket.Builder()
+                .srcAddr(MacAddress.getByName("00:11:22:33:44:55"))
+                .dstAddr(MacAddress.getByName("66:77:88:99:aa:bb"))
+                .type(EtherType.IPV4).payloadBuilder(ip).paddingAtBuild(true).build();
+        return new CapturedPacket(1, "12:00:00", src, String.valueOf(srcPort), dst, String.valueOf(dstPort), "DNS", domain, raw.length(), raw, ts);
+    }
+
     private static CapturedPacket arpReply(String senderIp, String senderMac) throws Exception {
         Inet4Address sAddr = (Inet4Address) InetAddress.getByName(senderIp);
         Inet4Address tAddr = (Inet4Address) InetAddress.getByName("192.168.1.50");
@@ -172,5 +238,44 @@ class Round3SecurityDetectorsTest {
                 .mapToInt(Threat::getOccurrences)
                 .sum();
         assertEquals(1, criticalCount, "Returning to original pinned gateway MAC should not trigger a second spoof");
+    }
+
+    @Test
+    void netbiosLookupsDoNotTriggerSweepButPort137ScannerDoes() throws Exception {
+        ThreatEngine netbiosEngine = new ThreatEngine();
+        PortScanDetector netbiosDetector = new PortScanDetector(netbiosEngine);
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        for (int i = 1; i <= 20; i++) {
+            netbiosDetector.processPacket(udpProbe("192.168.1.42", "192.168.1." + i, 137, 137, base.plusMillis(i * 50L)), List.of());
+        }
+        assertTrue(netbiosEngine.getActiveThreats().isEmpty(), "Windows NetBIOS 137->137 lookups should not alert");
+
+        ThreatEngine scanEngine = new ThreatEngine();
+        PortScanDetector scanDetector = new PortScanDetector(scanEngine);
+        for (int i = 1; i <= 16; i++) {
+            scanDetector.processPacket(udpProbe("192.168.1.99", "192.168.1." + i, 54000 + i, 137, base.plusMillis(i * 50L)), List.of());
+        }
+        assertTrue(scanEngine.getActiveThreats().stream().anyMatch(t -> t.getType() == ThreatType.PORT_SCAN && t.getDescription().contains("137")));
+    }
+
+    @Test
+    void dnsMultiARecordAndRepeatDoNotAlertWhileRealConflictDoes() throws Exception {
+        ThreatEngine engine = new ThreatEngine();
+        DnsSpoofDetector detector = new DnsSpoofDetector(engine);
+        Instant t0 = Instant.parse("2026-01-01T00:00:00Z");
+
+        detector.processPacket(dnsPacket("192.168.1.50", "8.8.8.8", 55556, 53, 0x2222, false, "example.com", null, t0), List.of());
+        // Multi-A-record answer in one packet: must NOT alert
+        detector.processPacket(dnsMultiAnswerPacket("8.8.8.8", "192.168.1.50", 53, 55556, 0x2222, "example.com",
+                List.of("93.184.216.34", "93.184.216.35"), t0.plusMillis(10)), List.of());
+        // Repeat of same addresses: must NOT alert
+        detector.processPacket(dnsMultiAnswerPacket("8.8.8.8", "192.168.1.50", 53, 55556, 0x2222, "example.com",
+                List.of("93.184.216.34", "93.184.216.35"), t0.plusMillis(20)), List.of());
+        assertFalse(engine.getActiveThreats().stream().anyMatch(t -> t.getDescription().contains("Competing DNS")));
+
+        // Real conflicting answer within 5s: MUST alert
+        detector.processPacket(dnsMultiAnswerPacket("8.8.8.8", "192.168.1.50", 53, 55556, 0x2222, "example.com",
+                List.of("1.2.3.4"), t0.plusMillis(30)), List.of());
+        assertTrue(engine.getActiveThreats().stream().anyMatch(t -> t.getDescription().contains("Competing DNS")));
     }
 }
