@@ -9,7 +9,10 @@ import java.util.Map;
 public class SecurityPrompt {
 
     public static String build(SecurityRiskReport report, List<Threat> threats, Map<String, Integer> topRiskHosts) {
-        PromptSanitizer sanitizer = new PromptSanitizer();
+        return build(report, threats, topRiskHosts, new PromptSanitizer());
+    }
+
+    public static String build(SecurityRiskReport report, List<Threat> threats, Map<String, Integer> topRiskHosts, PromptSanitizer sanitizer) {
         StringBuilder sb = new StringBuilder();
         sb.append("You are a deterministic Tier-2 Security Operations Center (SOC) Analyst.\n");
         sb.append("STRICT EVIDENCE GROUNDING RULES:\n");

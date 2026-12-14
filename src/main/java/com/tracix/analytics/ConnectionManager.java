@@ -28,7 +28,8 @@ public class ConnectionManager {
     private volatile boolean snapshotDirty = false;
 
     public Connection processPacket(CapturedPacket packet) {
-        if (packet == null) return null;
+        if (packet == null)
+            return null;
 
         String srcIp = packet.getSource();
         String dstIp = packet.getDestination();
@@ -36,11 +37,14 @@ public class ConnectionManager {
         String dstPort = packet.getDestinationPort();
         String protocol = packet.getProtocol();
 
-        if (srcPort == null || "-".equals(srcPort)) srcPort = "0";
-        if (dstPort == null || "-".equals(dstPort)) dstPort = "0";
+        if (srcPort == null || "-".equals(srcPort))
+            srcPort = "0";
+        if (dstPort == null || "-".equals(dstPort))
+            dstPort = "0";
 
         final long packetTime = packet.getTimestamp() != null
-                ? packet.getTimestamp().toEpochMilli() : System.currentTimeMillis();
+                ? packet.getTimestamp().toEpochMilli()
+                : System.currentTimeMillis();
 
         String side1 = srcIp + ":" + srcPort;
         String side2 = dstIp + ":" + dstPort;
@@ -74,7 +78,8 @@ public class ConnectionManager {
                 }
             }
         }
-        if (evicted > 0) snapshotDirty = true;
+        if (evicted > 0)
+            snapshotDirty = true;
         return evicted;
     }
 

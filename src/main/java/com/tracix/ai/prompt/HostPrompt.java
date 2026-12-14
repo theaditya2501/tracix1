@@ -10,7 +10,10 @@ import java.util.Map;
 public class HostPrompt {
 
     public static String build(HostStat host, List<Connection> conns, List<Threat> threats, Map<String, Long> domainTraffic) {
-        PromptSanitizer sanitizer = new PromptSanitizer();
+        return build(host, conns, threats, domainTraffic, new PromptSanitizer());
+    }
+
+    public static String build(HostStat host, List<Connection> conns, List<Threat> threats, Map<String, Long> domainTraffic, PromptSanitizer sanitizer) {
         StringBuilder sb = new StringBuilder();
         sb.append("You are a network device intelligence analyst.\n");
         sb.append("STRICT EVIDENCE GROUNDING RULES:\n");

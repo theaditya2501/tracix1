@@ -35,7 +35,7 @@ public class CaptureService {
     }
     private volatile PcapHandle handle;
     private Thread captureThread;
-    private Thread lastCaptureThread;
+    private volatile Thread lastCaptureThread;
     private CaptureMode captureMode = CaptureMode.STANDARD; // Item 8
 
     public synchronized void setCaptureMode(CaptureMode mode) {

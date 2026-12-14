@@ -80,9 +80,12 @@ public class ArpSpoofDetector implements RuleEngine {
                     packet
             ));
 
-            // Update cache to the new MAC to prevent spamming alerts
-            arpCache.put(senderIp, senderMac);
-            if (isGateway) pinnedGatewayMac = senderMac;
+            // Keep the first pinned gateway MAC after a spoof alert unless it is a
+            // legitimate VRRP/HSRP virtual router failover.
+            if (!isGateway || isVirtualRouterMac) {
+                arpCache.put(senderIp, senderMac);
+                if (isGateway) pinnedGatewayMac = senderMac;
+            }
         }
     }
 

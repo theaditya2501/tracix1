@@ -24,7 +24,6 @@ public class SessionManager {
     private final DomainManager domainManager;
     private volatile List<Session> cachedSnapshot = List.of();
     private volatile long lastSnapshotTimeMillis = 0L;
-    private volatile boolean snapshotDirty = false;
 
     public SessionManager(DomainManager domainManager) {
         this.domainManager = domainManager;
@@ -68,7 +67,6 @@ public class SessionManager {
             else session.addDownload(bytes, packetTime);
             if (isTerminating) session.close();
         }
-        snapshotDirty = true;
     }
 
     private boolean isLocalIp(String ip) {
@@ -77,9 +75,6 @@ public class SessionManager {
 
     public List<Session> getActiveSessions() {
         long now = System.currentTimeMillis();
-        if (!snapshotDirty && !cachedSnapshot.isEmpty()) {
-            return cachedSnapshot;
-        }
         if (now - lastSnapshotTimeMillis < SNAPSHOT_INTERVAL_MS && !cachedSnapshot.isEmpty()) {
             return cachedSnapshot;
         }
@@ -94,7 +89,6 @@ public class SessionManager {
         List<Session> immutable = Collections.unmodifiableList(sessions);
         cachedSnapshot = immutable;
         lastSnapshotTimeMillis = now;
-        snapshotDirty = false;
         return immutable;
     }
 
@@ -103,6 +97,6 @@ public class SessionManager {
             activeSessions.clear();
         }
         cachedSnapshot = List.of();
-        snapshotDirty = false;
+        lastSnapshotTimeMillis = 0L;
     }
 }

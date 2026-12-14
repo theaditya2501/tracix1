@@ -23,18 +23,21 @@ public class ReportInsightEngine {
         // If an external AI engine is configured and available, try it first
         if (aiEngine != null && aiEngine.isConfigured()) {
             try {
+                com.tracix.ai.prompt.PromptSanitizer sanitizer = new com.tracix.ai.prompt.PromptSanitizer();
                 String prompt = ReportPrompt.build(
                         analyticsService.getActiveHosts(),
                         analyticsService.getActiveConnections(),
                         analyticsService.getTopDomains(),
                         securityService.getActiveThreats(),
                         securityService.getRiskReport(),
-                        analyticsService.getActiveSessions()
+                        analyticsService.getActiveSessions(),
+                        sanitizer
                 );
                 String rawText = aiEngine.requestText(prompt);
                 if (rawText != null && !rawText.isBlank()) {
+                    String unmasked = sanitizer.unmaskText(rawText);
                     List<AIInsight> insights = new ArrayList<>();
-                    for (String line : rawText.split("\n")) {
+                    for (String line : unmasked.split("\n")) {
                         String cleanLine = line.replaceAll("^\\s*[-*•]\\s*", "").trim();
                         if (!cleanLine.isEmpty()) insights.add(new AIInsight(cleanLine));
                     }

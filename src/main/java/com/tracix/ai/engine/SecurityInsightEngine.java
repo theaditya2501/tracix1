@@ -16,15 +16,18 @@ public class SecurityInsightEngine {
     public static AIReport generate(AIEngine aiEngine, SecurityService securityService, DashboardController controller) {
         if (aiEngine != null && aiEngine.isConfigured()) {
             try {
+                com.tracix.ai.prompt.PromptSanitizer sanitizer = new com.tracix.ai.prompt.PromptSanitizer();
                 String prompt = SecurityPrompt.build(
                         securityService.getRiskReport(),
                         securityService.getActiveThreats(),
-                        controller.getTopRiskHosts()
+                        controller.getTopRiskHosts(),
+                        sanitizer
                 );
                 String rawText = aiEngine.requestText(prompt);
                 if (rawText != null && !rawText.isBlank()) {
+                    String unmasked = sanitizer.unmaskText(rawText);
                     List<AIInsight> insights = new ArrayList<>();
-                    for (String line : rawText.split("\n")) {
+                    for (String line : unmasked.split("\n")) {
                         String cleanLine = line.replaceAll("^\\s*[-*•]\\s*", "").trim();
                         if (!cleanLine.isEmpty()) insights.add(new AIInsight(cleanLine));
                     }

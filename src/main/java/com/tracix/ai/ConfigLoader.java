@@ -88,7 +88,7 @@ public class ConfigLoader {
         return "true".equalsIgnoreCase(props.getProperty("ai.external.enabled", "false"));
     }
     public static boolean isMaskLocalAddressesEnabled() {
-        return "true".equalsIgnoreCase(props.getProperty("ai.mask.local.addresses", "false"));
+        return "true".equalsIgnoreCase(props.getProperty("ai.mask.local.addresses", "true"));
     }
     public static String getGroqModel() {
         String val = props.getProperty("groq.model", "openai/gpt-oss-20b");

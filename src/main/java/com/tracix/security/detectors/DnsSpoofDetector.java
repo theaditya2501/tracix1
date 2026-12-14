@@ -25,6 +25,13 @@ public class DnsSpoofDetector implements RuleEngine {
                     return size() > 1024;
                 }
             });
+    private final Map<String, AnsweredDnsQuery> recentAnswers = Collections.synchronizedMap(
+            new LinkedHashMap<>(128, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AnsweredDnsQuery> eldest) {
+                    return size() > 1024;
+                }
+            });
     private volatile long latestPacketTime = 0L;
 
     // Known public domains often targeted or tested (exact or suffix match)
@@ -33,7 +40,8 @@ public class DnsSpoofDetector implements RuleEngine {
             "apple.com", "icloud.com", "amazon.com", "github.com", "paypal.com"
     );
 
-    private record PendingDnsQuery(String domain, long timestampMillis) {}
+    private record PendingDnsQuery(String dnsServerIp, String domain, long timestampMillis) {}
+    private record AnsweredDnsQuery(String dnsServerIp, String domain, String resolvedIp, long timestampMillis) {}
 
     public DnsSpoofDetector(ThreatEngine threatEngine) {
         this.threatEngine = threatEngine;
@@ -82,25 +90,39 @@ public class DnsSpoofDetector implements RuleEngine {
             if (domain.endsWith(".")) domain = domain.substring(0, domain.length() - 1);
 
             if (!isResponse && dstPort == 53) {
-                pendingQueries.put(packet.getSource() + ":" + txId, new PendingDnsQuery(domain, pktTime));
+                pendingQueries.put(packet.getSource() + ":" + txId,
+                        new PendingDnsQuery(packet.getDestination(), domain, pktTime));
                 return;
             }
 
             if (!isResponse || srcPort != 53 || answerCount == 0) return;
 
-            PendingDnsQuery matchingQuery = pendingQueries.remove(packet.getDestination() + ":" + txId);
-            if (matchingQuery != null && (latestPacketTime - matchingQuery.timestampMillis()) <= 30_000
-                    && !matchingQuery.domain().equalsIgnoreCase(domain)) {
-                threatEngine.addThreat(new Threat(
-                        ThreatType.DNS_SPOOF,
-                        ThreatLevel.HIGH,
-                        packet.getSource(),
-                        String.format("DNS Transaction ID mismatch from %s: query was for %s but response answered %s (TxID 0x%04x).",
-                                packet.getSource(), matchingQuery.domain(), domain, txId),
-                        "Inspect LAN for spoofed DNS responses or active MitM interception.",
-                        "DNS_TXID_MISMATCH:" + domain + ":" + packet.getSource(),
-                        packet
-                ));
+            String queryKey = packet.getDestination() + ":" + txId;
+            PendingDnsQuery matchingQuery = pendingQueries.remove(queryKey);
+            if (matchingQuery != null && (latestPacketTime - matchingQuery.timestampMillis()) <= 30_000) {
+                if (matchingQuery.dnsServerIp() != null && !matchingQuery.dnsServerIp().equals(packet.getSource())) {
+                    threatEngine.addThreat(new Threat(
+                            ThreatType.DNS_SPOOF,
+                            ThreatLevel.HIGH,
+                            packet.getSource(),
+                            String.format("Unsolicited DNS response from %s for %s (query was sent to %s, TxID 0x%04x).",
+                                    packet.getSource(), domain, matchingQuery.dnsServerIp(), txId),
+                            "Inspect LAN for rogue or spoofed DNS responders racing legitimate queries.",
+                            "DNS_UNSOLICITED_SERVER:" + domain + ":" + packet.getSource(),
+                            packet
+                    ));
+                } else if (!matchingQuery.domain().equalsIgnoreCase(domain)) {
+                    threatEngine.addThreat(new Threat(
+                            ThreatType.DNS_SPOOF,
+                            ThreatLevel.HIGH,
+                            packet.getSource(),
+                            String.format("DNS Transaction ID mismatch from %s: query was for %s but response answered %s (TxID 0x%04x).",
+                                    packet.getSource(), matchingQuery.domain(), domain, txId),
+                            "Inspect LAN for spoofed DNS responses or active MitM interception.",
+                            "DNS_TXID_MISMATCH:" + domain + ":" + packet.getSource(),
+                            packet
+                    ));
+                }
             }
 
             // Skip remainder of question section (Type: 2 bytes, Class: 2 bytes)
@@ -135,6 +157,24 @@ public class DnsSpoofDetector implements RuleEngine {
                     byte[] ipBytes = new byte[4];
                     System.arraycopy(payload, ptr, ipBytes, 0, 4);
                     String resolvedIp = InetAddress.getByAddress(ipBytes).getHostAddress();
+
+                    AnsweredDnsQuery prevAnswer = recentAnswers.get(queryKey);
+                    if (prevAnswer != null && (pktTime - prevAnswer.timestampMillis()) <= 5_000
+                            && prevAnswer.domain().equalsIgnoreCase(domain)
+                            && !prevAnswer.resolvedIp().equals(resolvedIp)) {
+                        threatEngine.addThreat(new Threat(
+                                ThreatType.DNS_SPOOF,
+                                ThreatLevel.CRITICAL,
+                                dnsServerIp,
+                                String.format("Competing DNS responses for %s (TxID 0x%04x) within 5s: %s (from %s) vs %s (from %s).",
+                                        domain, txId, prevAnswer.resolvedIp(), prevAnswer.dnsServerIp(), resolvedIp, dnsServerIp),
+                                "Investigate active DNS spoofing or cache poisoning on the local network.",
+                                "DNS_RACE_CONDITION:" + domain + ":" + txId,
+                                packet
+                        ));
+                    } else if (prevAnswer == null) {
+                        recentAnswers.put(queryKey, new AnsweredDnsQuery(dnsServerIp, domain, resolvedIp, pktTime));
+                    }
 
                     analyzeDnsResolution(dnsServerIp, queryClientIp, domain, resolvedIp, packet);
                 }
@@ -255,6 +295,7 @@ public class DnsSpoofDetector implements RuleEngine {
     public void clear() {
         domainResolutionHistory.clear();
         pendingQueries.clear();
+        recentAnswers.clear();
         latestPacketTime = 0L;
     }
 }

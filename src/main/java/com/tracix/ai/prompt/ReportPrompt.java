@@ -13,9 +13,11 @@ import java.util.List;
 public class ReportPrompt {
 
     public static String build(List<HostStat> hosts, List<Connection> conns, List<DomainStat> domains, List<Threat> threats, SecurityRiskReport riskReport, List<Session> sessions) {
-        long totalBytes = conns.stream().mapToLong(Connection::getTotalBytes).sum();
+        return build(hosts, conns, domains, threats, riskReport, sessions, new PromptSanitizer());
+    }
 
-        PromptSanitizer sanitizer = new PromptSanitizer();
+    public static String build(List<HostStat> hosts, List<Connection> conns, List<DomainStat> domains, List<Threat> threats, SecurityRiskReport riskReport, List<Session> sessions, PromptSanitizer sanitizer) {
+        long totalBytes = conns.stream().mapToLong(Connection::getTotalBytes).sum();
         StringBuilder sb = new StringBuilder();
         sb.append("You are an expert executive network security consultant.\n");
         sb.append("STRICT EVIDENCE GROUNDING RULES:\n");

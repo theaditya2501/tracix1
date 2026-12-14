@@ -137,7 +137,8 @@ public class SecurityView {
 
         aiButton = new Button("Synthesize Security Intelligence");
         aiButton.getStyleClass().addAll("button", "btn-ai");
-        aiButton.setStyle("-fx-font-size: 12px; -fx-pref-height: 36px; -fx-pref-width: 240px; -fx-background-color: #6D28D9; -fx-text-fill: #FFFFFF; -fx-border-color: #7C3AED; -fx-cursor: hand;");
+        aiButton.setMinWidth(Region.USE_PREF_SIZE);
+        aiButton.setStyle("-fx-font-size: 12px; -fx-pref-height: 36px; -fx-padding: 0 18; -fx-background-color: #6D28D9; -fx-text-fill: #FFFFFF; -fx-border-color: #7C3AED; -fx-cursor: hand;");
 
         aiContentBox = new VBox(6);
         Label placeholder = new Label("Click above to synthesize security intelligence from observed network anomalies and deterministic evidence.");
@@ -290,6 +291,8 @@ public class SecurityView {
         });
 
         table.getColumns().addAll(timeCol, statusCol, levelCol, typeCol, srcCol, descCol, remediationCol, actionCol);
+        table.setColumnResizePolicy(TableView.UNCONSTRAINED_RESIZE_POLICY);
+        TableHeaderWidths.fitHeaders(table);
 
         table.setRowFactory(tv -> {
             TableRow<Threat> row = new TableRow<>() {

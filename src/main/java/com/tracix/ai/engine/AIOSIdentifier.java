@@ -61,7 +61,7 @@ public class AIOSIdentifier {
 
         try {
             String response = aiEngine.requestText(prompt.toString());
-            return parseIdentificationJson(response);
+            return parseIdentificationJson(sanitizer.unmaskText(response));
         } catch (Exception e) {
             logger.warn("AI OS identification failed for {}", host.getIp(), e);
         }

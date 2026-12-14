@@ -34,11 +34,13 @@ public class HostInsightEngine {
 
         if (aiEngine != null && aiEngine.isConfigured()) {
             try {
-                String prompt = HostPrompt.build(host, hostConns, hostThreats, hostDomainTraffic);
+                com.tracix.ai.prompt.PromptSanitizer sanitizer = new com.tracix.ai.prompt.PromptSanitizer();
+                String prompt = HostPrompt.build(host, hostConns, hostThreats, hostDomainTraffic, sanitizer);
                 String rawText = aiEngine.requestText(prompt);
                 if (rawText != null && !rawText.isBlank()) {
+                    String unmasked = sanitizer.unmaskText(rawText);
                     List<AIInsight> insights = new ArrayList<>();
-                    for (String line : rawText.split("\n")) {
+                    for (String line : unmasked.split("\n")) {
                         String cleanLine = line.replaceAll("^\\s*[-*•]\\s*", "").trim();
                         if (!cleanLine.isEmpty()) insights.add(new AIInsight(cleanLine));
                     }
